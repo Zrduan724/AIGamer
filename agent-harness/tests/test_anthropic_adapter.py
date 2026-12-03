@@ -8,7 +8,7 @@ from models.llm.anthropic_adapter import AnthropicMessagesAdapter, _normalize_mo
 
 def test_normalize_model_slug() -> None:
     assert _normalize_model_slug("Gemini 4 Neon") == "gemini-4-neon"
-    assert _normalize_model_slug("gemini-4-neon") == "gemini-4-neon"
+    assert _normalize_model_slug("gemini-3.8-flash") == "gemini-3.8-flash"
 
 
 def test_anthropic_payload_builds_multimodal_tool_results_and_cache(tmp_path: Path) -> None:

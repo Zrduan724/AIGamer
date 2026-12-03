@@ -35,7 +35,7 @@ class AnthropicMessagesAdapter(ModelAdapter):
 
     def __init__(
         self,
-        model: str = "gemini-4-neon",
+        model: str = "gemini-3.8-flash",
         *,
         api_key: str | None = None,
         base_url: str | None = None,
