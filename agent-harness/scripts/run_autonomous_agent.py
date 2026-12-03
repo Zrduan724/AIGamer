@@ -37,6 +37,7 @@ from domains.game.domain import create_live_autonomous_game_domain
 from domains.game.env.scrcpy_driver import ScrcpyClient
 from domains.game.memory.sash_memory import SashMemoryManager
 from domains.game.memory.topology_memory import EpisodicPlaybookMemory, SemanticTopologyMemory
+from evals.trajectory_viewer import render_trajectory_html
 from models.llm.anthropic_adapter import AnthropicMessagesAdapter
 from models.llm.openai_adapter import OpenAIModelAdapter
 from storage.blob_store import BlobStore
@@ -194,6 +195,8 @@ async def run_live_autonomous(
             encoding="utf-8",
         )
         print(f"[OK] Saved full trace -> {trace_out}")
+        traj_html = render_trajectory_html(trace_out)
+        print(f"[OK] Rendered 2D trajectory HTML -> {traj_html}")
 
 
 def main() -> None:

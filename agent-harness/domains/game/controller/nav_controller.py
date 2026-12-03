@@ -139,6 +139,8 @@ class NavigationController(SubLoopExecutor):
 
         # Active chunk physical budget tracking (updated by background guard)
         self._chunk_disp_px: float = 0.0
+        self._chunk_dx_px: float = 0.0
+        self._chunk_dy_px: float = 0.0
         self._chunk_max_disp_px: float = 9999.0
         self._chunk_wall_braked: bool = False
 
@@ -211,6 +213,9 @@ class NavigationController(SubLoopExecutor):
                 if actively_pushing:
                     if me.movement_detected:
                         self._chunk_disp_px += me.displacement_px
+                        # Avatar movement vector in world coords is opposite of background shift
+                        self._chunk_dx_px += -me.dx
+                        self._chunk_dy_px += -me.dy
                         if self._chunk_disp_px >= self._chunk_max_disp_px:
                             self.joystick.neutral_brake()
                     elif snap.consecutive_stuck_count >= self.motion_estimator.stuck_threshold:
@@ -455,6 +460,8 @@ class NavigationController(SubLoopExecutor):
 
         # Execute Bounded Action Chunk (decoupled from API latency!)
         self._chunk_disp_px = 0.0
+        self._chunk_dx_px = 0.0
+        self._chunk_dy_px = 0.0
         self._chunk_max_disp_px = max_disp_px
         self._chunk_wall_braked = False
         self._last_direction = effective_dir
@@ -506,8 +513,16 @@ class NavigationController(SubLoopExecutor):
                 "strength": round(strength, 2),
                 "hold_ms": hold_ms,
                 "pace": decision.step_pace,
+                "dx_px": round(self._chunk_dx_px, 2),
+                "dy_px": round(self._chunk_dy_px, 2),
+                "disp_px": round(self._chunk_disp_px, 2),
                 "chunk_disp_px": round(self._chunk_disp_px, 1),
                 "box_dist": round(box_dist, 3) if box_dist is not None else None,
+                "box_center": (
+                    [round(decision.target_box.center[0], 3), round(decision.target_box.center[1], 3)]
+                    if decision.target_box
+                    else None
+                ),
                 "blocked": list(motion_snap.blocked_directions),
             },
         )

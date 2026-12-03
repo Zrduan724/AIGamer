@@ -240,8 +240,12 @@ class WaypointWalkController(SubLoopExecutor):
                 reason=reason,
                 metadata={
                     "angle_deg": round(self._angle_deg, 1),
+                    "dx_px": round(-me.dx, 2),
+                    "dy_px": round(-me.dy, 2),
+                    "disp_px": round(me.displacement_px, 2),
                     "traveled_px": round(self._traveled_px, 1),
                     "target_px": round(self._target_dist_px, 1),
+                    "box_dist": None,
                     "elapsed_s": round(elapsed_s, 2),
                 },
             )
@@ -262,8 +266,12 @@ class WaypointWalkController(SubLoopExecutor):
                     reason=reason,
                     metadata={
                         "angle_deg": round(self._angle_deg, 1),
+                        "dx_px": round(-me.dx, 2),
+                        "dy_px": round(-me.dy, 2),
+                        "disp_px": round(me.displacement_px, 2),
                         "traveled_px": round(self._traveled_px, 1),
                         "target_px": round(self._target_dist_px, 1),
+                        "box_dist": None,
                     },
                 )
             reason = (
@@ -276,8 +284,12 @@ class WaypointWalkController(SubLoopExecutor):
                 reason=reason,
                 metadata={
                     "angle_deg": round(self._angle_deg, 1),
+                    "dx_px": round(-me.dx, 2),
+                    "dy_px": round(-me.dy, 2),
+                    "disp_px": round(me.displacement_px, 2),
                     "traveled_px": round(self._traveled_px, 1),
                     "target_px": round(self._target_dist_px, 1),
+                    "box_dist": None,
                     "blocked": True,
                 },
             )
@@ -295,8 +307,12 @@ class WaypointWalkController(SubLoopExecutor):
                 reason=reason,
                 metadata={
                     "angle_deg": round(self._angle_deg, 1),
+                    "dx_px": round(-me.dx, 2),
+                    "dy_px": round(-me.dy, 2),
+                    "disp_px": round(me.displacement_px, 2),
                     "traveled_px": round(self._traveled_px, 1),
                     "target_px": round(self._target_dist_px, 1),
+                    "box_dist": None,
                 },
             )
 
@@ -307,7 +323,12 @@ class WaypointWalkController(SubLoopExecutor):
             metadata={
                 "angle_deg": round(self._angle_deg, 1),
                 "strength": round(strength, 2),
+                "dx_px": round(-me.dx, 2),
+                "dy_px": round(-me.dy, 2),
+                "disp_px": round(me.displacement_px, 2),
                 "traveled_px": round(self._traveled_px, 1),
                 "remaining_px": round(remaining_px, 1),
+                "target_px": round(self._target_dist_px, 1),
+                "box_dist": None,
             },
         )

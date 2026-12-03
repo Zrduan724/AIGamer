@@ -1,0 +1,170 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from evals.trajectory_viewer import extract_trajectory, render_trajectory_html
+
+
+def test_extract_and_render_trajectory_with_dx_dy_and_angle_fallback(tmp_path: Path) -> None:
+    trace = {
+        "session_id": "sess_test_traj",
+        "task": "Collect clinic coins and inspect board",
+        "status": "completed",
+        "steps": 2,
+        "budget": {"elapsed_seconds": 12.5},
+        "events": [
+            {
+                "trace_id": "tr_1",
+                "span_id": "sp_root",
+                "parent_span_id": None,
+                "ts": 1000,
+                "type": "task.started",
+                "payload": {},
+            },
+            {
+                "trace_id": "tr_1",
+                "span_id": "sp_m1",
+                "parent_span_id": "sp_root",
+                "ts": 3500,
+                "type": "model.completed",
+                "payload": {
+                    "step": 1,
+                    "model": "deepseek-v4-flash",
+                    "duration_ms": 2500,
+                    "input_tokens": 1200,
+                    "cached_input_tokens": 900,
+                    "output_tokens": 80,
+                    "tool_calls": ["run_navigation_controller"],
+                },
+            },
+            {
+                "trace_id": "tr_1",
+                "span_id": "sp_wp1",
+                "parent_span_id": "sp_root",
+                "ts": 3600,
+                "type": "subloop.waypoint_walk_controller.started",
+                "payload": {"controller": "waypoint_walk_controller", "goal": "Walk East to corridor"},
+            },
+            {
+                "trace_id": "tr_1",
+                "span_id": "sp_ev1",
+                "parent_span_id": "sp_wp1",
+                "ts": 3700,
+                "type": "subloop.step",
+                "payload": {
+                    "controller": "waypoint_walk_controller",
+                    "step": 1,
+                    "status": "continue",
+                    "action": "walk(90deg)",
+                    "reason": "rem=60px",
+                    "metadata": {
+                        "angle_deg": 90.0,
+                        "dx_px": 24.0,
+                        "dy_px": 2.0,
+                        "disp_px": 24.1,
+                        "traveled_px": 24.0,
+                        "remaining_px": 60.0,
+                        "box_dist": None,
+                    },
+                },
+            },
+            {
+                "trace_id": "tr_1",
+                "span_id": "sp_ev2",
+                "parent_span_id": "sp_wp1",
+                "ts": 3800,
+                "type": "subloop.step",
+                "payload": {
+                    "controller": "waypoint_walk_controller",
+                    "step": 2,
+                    "status": "done",
+                    "action": "waypoint_done",
+                    "reason": "waypoint_reached",
+                    "metadata": {
+                        "angle_deg": 90.0,
+                        "dx_px": 30.0,
+                        "dy_px": -1.0,
+                        "disp_px": 30.0,
+                        "traveled_px": 54.0,
+                        "box_dist": None,
+                    },
+                },
+            },
+            {
+                "trace_id": "tr_1",
+                "span_id": "sp_wp1",
+                "parent_span_id": "sp_root",
+                "ts": 3850,
+                "type": "subloop.waypoint_walk_controller.completed",
+                "payload": {
+                    "controller": "waypoint_walk_controller",
+                    "status": "success",
+                    "steps": 2,
+                    "duration_ms": 250,
+                },
+            },
+            # Second segment using semantic NavigationController (with box_dist & angle fallback)
+            {
+                "trace_id": "tr_1",
+                "span_id": "sp_nav2",
+                "parent_span_id": "sp_root",
+                "ts": 4200,
+                "type": "subloop.navigation_controller.started",
+                "payload": {"controller": "navigation_controller", "goal": "Approach treasure NPC"},
+            },
+            {
+                "trace_id": "tr_1",
+                "span_id": "sp_ev3",
+                "parent_span_id": "sp_nav2",
+                "ts": 4700,
+                "type": "subloop.step",
+                "payload": {
+                    "controller": "navigation_controller",
+                    "step": 1,
+                    "status": "continue",
+                    "action": "move_S",
+                    "reason": "choice(move_S)/cautious",
+                    "metadata": {
+                        "angle_deg": 180.0,
+                        "chunk_disp_px": 35.0,
+                        "box_dist": 0.142,
+                        "blocked": [],
+                    },
+                },
+            },
+            {
+                "trace_id": "tr_1",
+                "span_id": "sp_nav2",
+                "parent_span_id": "sp_root",
+                "ts": 4900,
+                "type": "subloop.navigation_controller.completed",
+                "payload": {
+                    "controller": "navigation_controller",
+                    "status": "success",
+                    "steps": 1,
+                    "duration_ms": 700,
+                },
+            },
+        ],
+    }
+
+    segments, wall_rows = extract_trajectory(trace)
+    assert len(segments) == 2
+    assert len(wall_rows) == 1
+    # Segment 1 integrated (24+30=54, 2-1=1)
+    assert abs(segments[0].points[-1].x - 54.0) < 0.1
+    assert abs(segments[0].points[-1].y - 1.0) < 0.1
+    # Segment 2 moved South (180 deg) by 35px -> y increases by +35
+    assert abs(segments[1].points[-1].x - 54.0) < 0.1
+    assert abs(segments[1].points[-1].y - 36.0) < 0.1
+    assert segments[1].points[-1].box_dist == 0.142
+
+    src = tmp_path / "sess_test_traj_trace.json"
+    src.write_text(json.dumps(trace), encoding="utf-8")
+    out = render_trajectory_html(src)
+    assert out.exists()
+    html_text = out.read_text(encoding="utf-8")
+    assert "<polyline" in html_text
+    assert "START" in html_text and "END" in html_text
+    assert "0.142" in html_text
