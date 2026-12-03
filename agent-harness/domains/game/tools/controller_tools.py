@@ -152,8 +152,8 @@ class RunGuiControllerArgs(BaseModel):
         ),
     )
     scroll_region_norm: tuple[float, float, float, float] = (0.12, 0.25, 0.55, 0.72)
-    max_steps: int = Field(default=6, ge=1, le=20)
-    timeout_seconds: float = Field(default=22.0, gt=0.0, le=120.0)
+    max_steps: int = Field(default=12, ge=1, le=30)
+    timeout_seconds: float = Field(default=35.0, gt=0.0, le=120.0)
     complete_after_single_tap: bool = False
 
     @field_validator("allowed_actions", mode="before")
@@ -218,8 +218,8 @@ class RunNavigationControllerArgs(BaseModel):
         description="Visual description of the target object or NPC (required for mode='approach_target')",
     )
     offscreen_hint: str = Field(default="", description="Coarse corridor/direction hint when target is off-screen")
-    max_steps: int = Field(default=10, ge=1, le=30)
-    timeout_seconds: float = Field(default=16.0, gt=0.0, le=120.0)
+    max_steps: int = Field(default=20, ge=1, le=40)
+    timeout_seconds: float = Field(default=25.0, gt=0.0, le=120.0)
     arrival_distance_norm: float = Field(default=0.08, gt=0.01, lt=0.4)
     reached_prob_threshold: float = Field(default=0.80, gt=0.3, lt=1.0)
 
@@ -472,8 +472,8 @@ def build_navigation_controller_tool(
                     tracer=ctx.tracer,
                     parent_span_id=ctx.parent_span_id,
                     cancel=ctx.cancel,
-                    max_steps=65,
-                    timeout_seconds=min(args.timeout_seconds, 7.0),
+                    max_steps=95,
+                    timeout_seconds=min(args.timeout_seconds, 10.0),
                     parent_budget=ctx.budget,
                     attributes={
                         "controller": "waypoint_walk_controller",

@@ -100,10 +100,10 @@ class TokenUsage:
 class Budget:
     """Tracks step count, wall-clock duration, token count, and USD cost."""
 
-    max_steps: int = 30
-    max_wall_seconds: float = 300.0
-    max_tokens: int = 200_000
-    max_cost_usd: float = 2.0
+    max_steps: int = 50
+    max_wall_seconds: float = 600.0
+    max_tokens: int = 1_000_000
+    max_cost_usd: float = 10.0
     steps_used: int = 0
     usage: TokenUsage = field(default_factory=TokenUsage)
     started_monotonic: float = field(default_factory=time.monotonic)

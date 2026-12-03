@@ -39,7 +39,7 @@ class WaypointGoal:
     # Calibration factor: camera follow displacement vs screen vector (1.0 = exact 1:1 camera lock)
     camera_follow_gain: float = 1.0
     tick_ms: int = 90
-    max_duration_s: float = 5.5
+    max_duration_s: float = 8.0
     stuck_ticks_limit: int = 4
     # If optical flow drops out (low texture), cap by time estimate (~220 px/s at width=496)
     fallback_speed_px_per_s_at_496w: float = 210.0
