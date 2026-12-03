@@ -54,6 +54,9 @@ class NavigationGoal:
     settle_after_brake_ms: int = 45
     # Pipelined cruise pre-capture lead time before chunk ends
     cruise_pre_capture_delay_ms: int = 130
+    # Gate low-confidence `escalate` during off-screen corridor search
+    escalate_conf_threshold: float = 0.72
+    min_fallback_move_prob: float = 0.18
 
 
 @dataclass
@@ -239,6 +242,7 @@ class NavigationController(SubLoopExecutor):
         choice_deg = DIRECTION_TO_DEG.get(choice_dir)
         box_dist: float | None = None
         box_deg: float | None = None
+        fallback_used = False
 
         if (
             decision.target_box is not None
@@ -248,6 +252,27 @@ class NavigationController(SubLoopExecutor):
             bx, by = decision.target_box.center
             box_deg, box_dist = self._angle_from_center(bx, by)
 
+        # Gate low-confidence `escalate` (common during off-screen corridor exploration):
+        # if Jev is uncertain about escalating AND a non-blocked movement arrow has reasonable probability,
+        # keep pushing along the best open arrow instead of wasting a slow System Two turn.
+        if choice_deg is None:
+            blocked_set = set(motion_snap.blocked_directions)
+            if (
+                decision.direction_confidence < self.nav_goal.escalate_conf_threshold
+                and decision.direction_probabilities
+            ):
+                candidates = [
+                    (d, p)
+                    for d, p in decision.direction_probabilities.items()
+                    if d in DIRECTION_TO_DEG and d not in blocked_set
+                ]
+                if candidates:
+                    best_dir, best_prob = max(candidates, key=lambda kv: kv[1])
+                    if best_prob >= self.nav_goal.min_fallback_move_prob:
+                        choice_dir = best_dir
+                        choice_deg = DIRECTION_TO_DEG[best_dir]
+                        fallback_used = True
+
         if choice_deg is None:
             return None, 0.0, 0, 0.0, False, box_dist, "choice_escalate"
 
@@ -255,7 +280,7 @@ class NavigationController(SubLoopExecutor):
         pace = decision.step_pace if decision.step_pace in PACE_PROFILES else "cautious"
         if box_dist is not None and box_dist <= self.nav_goal.near_distance_norm:
             pace = "nudge"
-        elif motion_snap.blocked_directions or decision.direction_confidence < 0.60:
+        elif fallback_used or motion_snap.blocked_directions or decision.direction_confidence < 0.60:
             if pace == "cruise":
                 pace = "cautious"
 
@@ -269,7 +294,7 @@ class NavigationController(SubLoopExecutor):
         max_disp_px = base_max_disp * (w / 900.0)
 
         angle = choice_deg
-        note = f"choice({choice_dir})/{pace}"
+        note = f"fallback({choice_dir})/{pace}" if fallback_used else f"choice({choice_dir})/{pace}"
 
         # Fuse continuous Box angle ONLY when unobstructed, cruise/open clearance, and tightly aligned (<28 deg)
         if (
@@ -387,7 +412,7 @@ class NavigationController(SubLoopExecutor):
                 summary=f"Step {step_index}: arrived at target ({reason})",
             )
 
-        if angle is None or decision.direction == "escalate":
+        if angle is None:
             self.joystick.stop()
             reason = f"jev_escalate(conf={decision.direction_confidence:.2f})"
             self._record(step_index, decision, decision.step_pace, 0, 0.0, None, 0.0, box_dist, motion_snap, "escalate", reason)
@@ -399,13 +424,15 @@ class NavigationController(SubLoopExecutor):
                 summary=f"Step {step_index}: Jev requested escalation",
             )
 
+        effective_dir = decision.direction if decision.direction in DIRECTION_TO_DEG else steer_note.split("(")[1].split(")")[0]
+
         if (
             self._last_direction is not None
             and (self._chunk_wall_braked or not motion_snap.movement_detected)
-            and decision.direction == self._last_direction
+            and effective_dir == self._last_direction
         ):
             self._stalled_decision_steps += 1
-        elif motion_snap.movement_detected or decision.direction != self._last_direction:
+        elif motion_snap.movement_detected or effective_dir != self._last_direction:
             self._stalled_decision_steps = 0
 
         if (
@@ -430,7 +457,7 @@ class NavigationController(SubLoopExecutor):
         self._chunk_disp_px = 0.0
         self._chunk_max_disp_px = max_disp_px
         self._chunk_wall_braked = False
-        self._last_direction = decision.direction
+        self._last_direction = effective_dir
         self.joystick.set_action_chunk(
             angle,
             strength=strength,

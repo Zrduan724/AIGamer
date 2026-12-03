@@ -106,6 +106,41 @@ class GuiController(SubLoopExecutor):
         y = max(2, min(h - 3, int(round(cy * h))))
         return x, y
 
+    @staticmethod
+    def _is_dark_loading_screen(bgr: np.ndarray) -> bool:
+        """Detect black/logo transition loading screens (e.g. 'LAST ASYLUM' between town and clinic)."""
+        h, w = bgr.shape[:2]
+        # Check outer 80% perimeter bands (logo sits in center while background is pure black)
+        top = bgr[: int(h * 0.25), :]
+        bot = bgr[int(h * 0.75) :, :]
+        perimeter_luma = float(0.5 * (top.mean() + bot.mean()))
+        overall_luma = float(bgr.mean())
+        return perimeter_luma < 14.0 and overall_luma < 26.0
+
+    async def _wait_out_loading_screen(self, *, max_wait_s: float = 4.5) -> int:
+        """
+        After tapping a scene-transition button, wait locally if a dark loading screen appears
+        so System Two receives the loaded destination frame directly without wasting an LLM wait turn.
+        """
+        t0 = time.monotonic()
+        deadline = t0 + max_wait_s
+        saw_loading = False
+        while time.monotonic() < deadline:
+            frame = self.scrcpy_client.get_latest_frame(copy=False)
+            if frame is None:
+                await asyncio.sleep(0.15)
+                continue
+            if self._is_dark_loading_screen(frame.bgr):
+                saw_loading = True
+                await asyncio.sleep(0.25)
+                continue
+            if saw_loading:
+                # Brief extra settle once the destination frame finishes fading in
+                await asyncio.sleep(0.35)
+                break
+            break
+        return int((time.monotonic() - t0) * 1000) if saw_loading else 0
+
     async def _scroll(self, direction: str) -> str:
         x1n, y1n, x2n, y2n = self.gui_goal.scroll_region_norm
         w = max(1, self.scrcpy_client.screen_width)
@@ -254,25 +289,26 @@ class GuiController(SubLoopExecutor):
             await asyncio.to_thread(self.scrcpy_client.tap, tx, ty)
             self._recent_actions.append(f"click_target({tx},{ty})")
             await asyncio.sleep(self.gui_goal.settle_delay_s)
+            loading_ms = await self._wait_out_loading_screen()
 
             if self.gui_goal.complete_after_single_tap:
                 self._tapped_once = True
-                reason = f"single_tap_completed({tx},{ty},conf={box.confidence:.2f})"
+                reason = f"single_tap_completed({tx},{ty},conf={box.confidence:.2f},loading_ms={loading_ms})"
                 self._record(step_index, dec, (tx, ty), box.confidence, "done", reason)
                 return SubLoopStepOutcome(
                     status="done",
                     action=f"click_target({tx},{ty})",
                     reason=reason,
-                    timings_ms={"prep_ms": prep_ms, "decide_ms": dec.decide_ms},
+                    timings_ms={"prep_ms": prep_ms, "decide_ms": dec.decide_ms, "loading_ms": loading_ms},
                     summary=f"Step {step_index}: tapped target at ({tx},{ty}) and completed",
                 )
 
-            self._record(step_index, dec, (tx, ty), box.confidence, "continue", f"tapped_target({tx},{ty})")
+            self._record(step_index, dec, (tx, ty), box.confidence, "continue", f"tapped_target({tx},{ty},loading_ms={loading_ms})")
             return SubLoopStepOutcome(
                 status="continue",
                 action=f"click_target({tx},{ty})",
-                reason=f"box_conf={box.confidence:.2f}",
-                timings_ms={"prep_ms": prep_ms, "decide_ms": dec.decide_ms},
+                reason=f"box_conf={box.confidence:.2f}, loading_ms={loading_ms}",
+                timings_ms={"prep_ms": prep_ms, "decide_ms": dec.decide_ms, "loading_ms": loading_ms},
                 summary=f"Step {step_index}: tapped target at ({tx},{ty}) (conf={box.confidence:.2f})",
             )
 

@@ -255,3 +255,12 @@ def test_gui_args_normalizes_action_aliases() -> None:
     )
     assert "click_target" in args.allowed_actions
     assert "wait" in args.allowed_actions
+
+
+def test_gui_detects_dark_loading_screen() -> None:
+    dark = np.zeros((1080, 496, 3), dtype=np.uint8)
+    # Bright small center logo on pure black background
+    dark[460:620, 160:336] = 180
+    bright = np.full((1080, 496, 3), 90, dtype=np.uint8)
+    assert GuiController._is_dark_loading_screen(dark) is True
+    assert GuiController._is_dark_loading_screen(bright) is False

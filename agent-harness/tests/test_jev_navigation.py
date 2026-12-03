@@ -134,3 +134,60 @@ def test_nav_controller_escalates_on_jev_popup() -> None:
     result = asyncio.run(_run())
     assert result.status == "escalated"
     assert "jev_popup_blocking" in result.reason
+
+
+def test_nav_controller_gates_low_confidence_escalate_with_open_direction() -> None:
+    scrcpy = _FakeScrcpy()
+    jev = _ScriptedJevClient(
+        [
+            JevNavDecision(
+                direction="escalate",
+                direction_confidence=0.45,
+                direction_probabilities={
+                    "escalate": 0.45,
+                    "move_S": 0.36,
+                    "move_W": 0.12,
+                },
+                target_visible_prob=0.10,
+                reached_target_prob=0.05,
+                popup_blocking_prob=0.04,
+                decide_ms=420,
+            ),
+            JevNavDecision(
+                direction="move_S",
+                direction_confidence=0.90,
+                target_visible_prob=0.95,
+                reached_target_prob=0.90,
+                popup_blocking_prob=0.02,
+                decide_ms=410,
+            ),
+        ]
+    )
+
+    async def _run() -> Any:
+        ctrl = NavigationController(
+            scrcpy_client=scrcpy,  # type: ignore[arg-type]
+            jev_client=jev,  # type: ignore[arg-type]
+            nav_goal=NavigationGoal(
+                goal="Explore south hall",
+                target_description="recruitment board",
+                settle_after_brake_ms=5,
+            ),
+        )
+        ctrl.start_background_guard()
+        try:
+            return await run_subloop(
+                ctrl,
+                tracer=EventTracer(),
+                parent_span_id=None,
+                cancel=CancellationToken(),
+                max_steps=4,
+                timeout_seconds=10.0,
+            ), ctrl
+        finally:
+            await ctrl.stop_background_guard()
+
+    result, ctrl = asyncio.run(_run())
+    assert result.status == "success"
+    assert result.steps == 2
+    assert "fallback(move_S)" in ctrl.telemetry[0].reason

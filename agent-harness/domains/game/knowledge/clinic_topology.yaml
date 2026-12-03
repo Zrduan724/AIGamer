@@ -24,9 +24,9 @@ scenes:
       - target: "copper_coins"
         hint: "Stacks of brown copper coins lie along the main gray stone corridor and beside patient room doorways. Walk directly over them with NavigationController to auto-collect."
       - target: "golden_chest_npc"
-        hint: "NPCs carrying a yellow/red gift-box bubble above their heads stand in the upper clinic hall; approach them with NavigationController, then dismiss the '恭喜获得' popup via GuiController."
-      - target: "recruit_board_20"
-        hint: "The wooden recruitment board ('20/20') is in the lower hall; if off-screen, walk south down the central corridor past the green-leaf counter table."
+        hint: "Emergency Treasure Chest (急诊宝箱) appears as a glowing treasure chest icon / NPC with a yellow-red gift bubble in the upper clinic hall. Note: lower-level accounts or already-claimed sessions may have NO emergency chest present; after inspecting the main upper & lower hall, if none is visible, report it as unavailable/not spawned."
+      - target: "recruit_board"
+        hint: "The wooden recruitment board (招募栏) stands at the bottom-left of the lower hall past the green-leaf counter desk, displaying `X/N` (e.g., `0/15`, `20/20`). If `X > 0`, walk right up to it to trigger survivor claim; if it shows `0/N`, there are currently 0 claimable survivors—mark the step skipped and report honestly."
     pitfalls:
       - "Approaching a treasure NPC or recruitment board immediately pops up a full-screen dimmed '恭喜获得' overlay. NavigationController will stop and escalate; immediately call GuiController to dismiss it before continuing."
       - "Entering the clinic often triggers an '离线收入' (Offline Income) popup with a yellow '领取' button; claim and close it first."
