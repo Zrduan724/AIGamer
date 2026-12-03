@@ -131,6 +131,17 @@ async def run_subloop(
                 outcomes.append(outcome)
                 if outcome.screenshot_ref:
                     last_screenshot = outcome.screenshot_ref
+                tracer.emit(
+                    "subloop.step",
+                    parent_span_id=span.id,
+                    controller=executor.name,
+                    step=step_idx,
+                    status=outcome.status,
+                    action=outcome.action,
+                    reason=outcome.reason,
+                    timings_ms=outcome.timings_ms,
+                    metadata=outcome.metadata,
+                )
 
                 if outcome.status == "done":
                     passed, tier, detail = await executor.verify_completion(

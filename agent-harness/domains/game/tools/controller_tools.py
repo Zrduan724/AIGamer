@@ -10,8 +10,10 @@ from core.subloop import run_subloop
 from domains.game.controller.gui_controller import GuiController, GuiGoal, encode_frame_jpeg
 from domains.game.controller.jev_client import JevDecisionClient
 from domains.game.controller.nav_controller import NavigationController, NavigationGoal
+from domains.game.controller.waypoint_controller import WaypointGoal, WaypointWalkController
 from domains.game.env.scrcpy_driver import ScrcpyClient
 from domains.game.memory.sash_memory import PlanStep, SashMemoryManager
+from domains.game.perception.motion import render_coordinate_grid_overlay
 from storage.blob_store import BlobStore
 from tools.schema import ToolContext, ToolResult, ToolSpec
 
@@ -48,15 +50,29 @@ def _capture_snapshot_to_blob(
     *,
     resize_width: int = 480,
     jpeg_quality: int = 80,
+    draw_grid: bool = True,
 ) -> tuple[str | None, bytes | None]:
+    """
+    Capture latest scrcpy frame, returning:
+      - blob ref (with subtle [0.1..0.9] coordinate grid when `draw_grid=True` so System Two
+        can read exact waypoint coordinates for `walk_to_point`),
+      - raw clean JPEG bytes (for scene probes & frame-change hashing).
+    """
     frame = scrcpy_client.get_latest_frame(copy=True)
     if frame is None:
         return None, None
-    jpg = encode_frame_jpeg(frame.bgr, resize_width=resize_width, jpeg_quality=jpeg_quality)
+    raw_jpg = encode_frame_jpeg(frame.bgr, resize_width=resize_width, jpeg_quality=jpeg_quality)
     if blob_store is None:
-        return None, jpg
-    ref = blob_store.put_bytes(jpg, ext="jpg")
-    return ref, jpg
+        return None, raw_jpg
+    display_jpg = (
+        render_coordinate_grid_overlay(
+            frame.bgr, resize_width=resize_width, jpeg_quality=jpeg_quality
+        )
+        if draw_grid
+        else raw_jpg
+    )
+    ref = blob_store.put_bytes(display_jpg, ext="jpg")
+    return ref, raw_jpg
 
 
 class ObserveScreenArgs(BaseModel):
@@ -162,8 +178,45 @@ class RunGuiControllerArgs(BaseModel):
 class RunNavigationControllerArgs(BaseModel):
     """System Two -> System One continuous virtual-joystick navigation request."""
 
-    goal: str = Field(description="Navigation objective (e.g., walk to coin stack / NPC / doorway)")
-    target_description: str = Field(description="Visual description of the target object or NPC")
+    mode: Literal["walk_to_point", "approach_target"] = Field(
+        default="walk_to_point",
+        description=(
+            "Navigation mode: "
+            "'walk_to_point' (PREFERRED for visible unobstructed doorways, corridors, floor coin stacks, and boards): "
+            "walks directly to exact screen coordinates (target_x_norm, target_y_norm) using fast optical-flow odometry "
+            "with zero LLM latency and crisp stopping; "
+            "'approach_target': semantic Jev-guided tracking for moving NPCs or off-screen search."
+        ),
+    )
+    goal: str = Field(description="Navigation objective (e.g., walk through doorway to (0.35, 0.68) / walk to coin pile)")
+    target_x_norm: float | None = Field(
+        default=None,
+        ge=0.05,
+        le=0.95,
+        description="Required for mode='walk_to_point': normalized X coordinate (0.0=left, 1.0=right) read from the cyan grid.",
+    )
+    target_y_norm: float | None = Field(
+        default=None,
+        ge=0.08,
+        le=0.92,
+        description="Required for mode='walk_to_point': normalized Y coordinate (0.0=top, 1.0=bottom) read from the cyan grid.",
+    )
+    avatar_x_norm: float = Field(
+        default=0.50,
+        ge=0.1,
+        le=0.9,
+        description="Optional current player character X position on screen (default 0.50 center; adjust if camera hit a room edge).",
+    )
+    avatar_y_norm: float = Field(
+        default=0.50,
+        ge=0.1,
+        le=0.9,
+        description="Optional current player character Y position on screen (default 0.50 center; adjust if camera hit a room edge).",
+    )
+    target_description: str = Field(
+        default="",
+        description="Visual description of the target object or NPC (required for mode='approach_target')",
+    )
     offscreen_hint: str = Field(default="", description="Coarse corridor/direction hint when target is off-screen")
     max_steps: int = Field(default=10, ge=1, le=30)
     timeout_seconds: float = Field(default=16.0, gt=0.0, le=120.0)
@@ -395,32 +448,72 @@ def build_navigation_controller_tool(
 
     async def handle_nav_controller(args: BaseModel, ctx: ToolContext) -> ToolResult:
         assert isinstance(args, RunNavigationControllerArgs)
-        nav_goal = NavigationGoal(
-            goal=args.goal,
-            target_description=args.target_description,
-            offscreen_hint=args.offscreen_hint,
-            arrival_distance_norm=args.arrival_distance_norm,
-            reached_prob_threshold=args.reached_prob_threshold,
+
+        use_waypoint = (
+            args.mode == "walk_to_point"
+            and args.target_x_norm is not None
+            and args.target_y_norm is not None
         )
-        ctrl = NavigationController(
-            scrcpy_client=scrcpy_client,
-            jev_client=jev_client,
-            nav_goal=nav_goal,
-        )
-        ctrl.start_background_guard()
-        try:
-            sub_res = await run_subloop(
-                ctrl,
-                tracer=ctx.tracer,
-                parent_span_id=ctx.parent_span_id,
-                cancel=ctx.cancel,
-                max_steps=args.max_steps,
-                timeout_seconds=args.timeout_seconds,
-                parent_budget=ctx.budget,
-                attributes={"controller": "navigation_controller", "goal": args.goal},
+
+        if use_waypoint:
+            assert args.target_x_norm is not None and args.target_y_norm is not None
+            wp = WaypointGoal(
+                target_x_norm=args.target_x_norm,
+                target_y_norm=args.target_y_norm,
+                reason=args.goal,
+                avatar_x_norm=args.avatar_x_norm,
+                avatar_y_norm=args.avatar_y_norm,
             )
-        finally:
-            await ctrl.stop_background_guard()
+            wp_ctrl = WaypointWalkController(scrcpy_client=scrcpy_client, waypoint=wp)
+            wp_ctrl.start_motion()
+            try:
+                sub_res = await run_subloop(
+                    wp_ctrl,
+                    tracer=ctx.tracer,
+                    parent_span_id=ctx.parent_span_id,
+                    cancel=ctx.cancel,
+                    max_steps=65,
+                    timeout_seconds=min(args.timeout_seconds, 7.0),
+                    parent_budget=ctx.budget,
+                    attributes={
+                        "controller": "waypoint_walk_controller",
+                        "goal": args.goal,
+                        "target": [round(args.target_x_norm, 3), round(args.target_y_norm, 3)],
+                    },
+                )
+            finally:
+                wp_ctrl.stop_motion()
+            controller_label = "WaypointWalkController"
+            telemetry_rows: list[dict[str, Any]] = wp_ctrl.telemetry[-12:]
+        else:
+            nav_goal = NavigationGoal(
+                goal=args.goal,
+                target_description=args.target_description or args.goal,
+                offscreen_hint=args.offscreen_hint,
+                arrival_distance_norm=args.arrival_distance_norm,
+                reached_prob_threshold=args.reached_prob_threshold,
+            )
+            ctrl = NavigationController(
+                scrcpy_client=scrcpy_client,
+                jev_client=jev_client,
+                nav_goal=nav_goal,
+            )
+            ctrl.start_background_guard()
+            try:
+                sub_res = await run_subloop(
+                    ctrl,
+                    tracer=ctx.tracer,
+                    parent_span_id=ctx.parent_span_id,
+                    cancel=ctx.cancel,
+                    max_steps=args.max_steps,
+                    timeout_seconds=args.timeout_seconds,
+                    parent_budget=ctx.budget,
+                    attributes={"controller": "navigation_controller", "goal": args.goal},
+                )
+            finally:
+                await ctrl.stop_background_guard()
+            controller_label = "NavigationController"
+            telemetry_rows = [t.__dict__ for t in ctrl.telemetry]
 
         ok = sub_res.status == "success"
         ref, jpg = _capture_snapshot_to_blob(scrcpy_client, blob_store)
@@ -436,7 +529,11 @@ def build_navigation_controller_tool(
 
         warning = ""
         if sash_manager is not None:
-            sig = f"nav:{args.goal[:48]}"
+            sig = (
+                f"wp:{args.target_x_norm:.2f},{args.target_y_norm:.2f}"
+                if use_waypoint and args.target_x_norm is not None and args.target_y_norm is not None
+                else f"nav:{args.goal[:48]}"
+            )
             warning = sash_manager.record_turn_feedback(
                 ctx.session_state, action_signature=sig, frame_bytes=jpg
             )
@@ -450,14 +547,14 @@ def build_navigation_controller_tool(
                     stage=f"nav:{args.goal[:36]}",
                     scene=eff_scene,
                     trigger=trigger,
-                    summary=f"NavigationController {sub_res.status} ({sub_res.steps} steps): {sub_res.reason}",
+                    summary=f"{controller_label} {sub_res.status} ({sub_res.steps} ticks): {sub_res.reason}",
                     screenshot_ref=ref,
                     current_event_count=int(ctx.session_state.get("event_count", 0)),
                     sawtooth_reset=ok,
                 )
 
         lines = [
-            f"NavigationController -> {sub_res.status} in {sub_res.steps} steps ({sub_res.duration_ms}ms): {sub_res.reason}",
+            f"{controller_label} -> {sub_res.status} in {sub_res.steps} steps ({sub_res.duration_ms}ms): {sub_res.reason}",
             f"Post-action scene: {scene}",
         ]
         if warning:
@@ -468,13 +565,14 @@ def build_navigation_controller_tool(
             output="\n".join(lines),
             data={
                 "subloop": True,
-                "controller": "navigation_controller",
+                "controller": controller_label,
+                "mode": "walk_to_point" if use_waypoint else "approach_target",
                 "status": sub_res.status,
                 "steps": sub_res.steps,
                 "duration_ms": sub_res.duration_ms,
                 "reason": sub_res.reason,
                 "scene": scene,
-                "telemetry": [t.__dict__ for t in ctrl.telemetry],
+                "telemetry": telemetry_rows,
             },
             image_refs=[ref] if ref else [],
             error_kind=None if ok else "fatal",
@@ -485,9 +583,10 @@ def build_navigation_controller_tool(
     return ToolSpec(
         name="run_navigation_controller",
         description=(
-            "Execute continuous virtual-joystick character movement and obstacle avoidance "
-            "with instant modal-popup brake via Jev System One + 25 Hz scrcpy JoystickDriver. "
-            "Returns a fresh terminal screenshot."
+            "Move the player character smoothly via continuous virtual joystick. "
+            "PREFER mode='walk_to_point' with exact (target_x_norm, target_y_norm) read from the cyan coordinate grid "
+            "for straight-line visible doorways, corridors, coin piles, and boards (fast 1-2s visual-odometry arrival, zero wandering). "
+            "Use mode='approach_target' only for moving NPCs or off-screen search."
         ),
         args_model=RunNavigationControllerArgs,
         handler=handle_nav_controller,

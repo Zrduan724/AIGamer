@@ -291,3 +291,60 @@ def render_compass_overlay(
     if not ok:
         raise RuntimeError("Failed to encode compass overlay JPEG.")
     return enc.tobytes()
+
+
+def render_coordinate_grid_overlay(
+    bgr: np.ndarray,
+    *,
+    resize_width: int = 480,
+    jpeg_quality: int = 80,
+    avatar_center_norm: tuple[float, float] = (0.50, 0.50),
+) -> bytes:
+    """
+    Overlay a subtle normalized [0.1..0.9] coordinate grid + avatar center reticle onto
+    screenshots shown to System Two so the planner can issue exact screen-space waypoints
+    (`walk_to_point(target_x_norm, target_y_norm)`) to doorways, corridors, and pickups.
+    """
+    h, w = bgr.shape[:2]
+    if resize_width > 0 and w != resize_width:
+        scale = resize_width / float(w)
+        img = cv2.resize(bgr, (resize_width, int(round(h * scale))), interpolation=cv2.INTER_AREA)
+    else:
+        img = bgr.copy()
+
+    ih, iw = img.shape[:2]
+    overlay = img.copy()
+
+    # Subtle translucent grid lines every 0.1 normalized unit (x: 0.2..0.8, y: 0.2..0.8)
+    grid_color = (220, 240, 255)
+    for k in range(1, 10):
+        frac = k / 10.0
+        gx = int(round(frac * iw))
+        gy = int(round(frac * ih))
+        thickness = 1
+        cv2.line(overlay, (gx, 0), (gx, ih), grid_color, thickness, cv2.LINE_AA)
+        cv2.line(overlay, (0, gy), (iw, gy), grid_color, thickness, cv2.LINE_AA)
+
+    # Blend grid lightly (alpha=0.24) so game textures, coins, and doorways stay crystal clear
+    cv2.addWeighted(overlay, 0.24, img, 0.76, 0.0, img)
+
+    # Crisp edge coordinate labels (x along top-mid margin, y along left edge)
+    for k in (2, 4, 5, 6, 8):
+        frac = k / 10.0
+        gx = int(round(frac * iw))
+        gy = int(round(frac * ih))
+        lbl = f".{k}"
+        cv2.putText(img, lbl, (max(2, gx - 10), 14), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (0, 0, 0), 2, cv2.LINE_AA)
+        cv2.putText(img, lbl, (max(2, gx - 10), 14), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (120, 255, 255), 1, cv2.LINE_AA)
+        cv2.putText(img, lbl, (3, max(16, gy + 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (0, 0, 0), 2, cv2.LINE_AA)
+        cv2.putText(img, lbl, (3, max(16, gy + 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (120, 255, 255), 1, cv2.LINE_AA)
+
+    # Subtle cyan crosshair marking default camera/avatar center (0.5, 0.5)
+    ax, ay = int(round(avatar_center_norm[0] * iw)), int(round(avatar_center_norm[1] * ih))
+    cv2.drawMarker(img, (ax, ay), (0, 255, 255), cv2.MARKER_CROSS, 16, 1, cv2.LINE_AA)
+
+    ok, enc = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
+    if not ok:
+        raise RuntimeError("Failed to encode coordinate grid overlay JPEG.")
+    return enc.tobytes()
+

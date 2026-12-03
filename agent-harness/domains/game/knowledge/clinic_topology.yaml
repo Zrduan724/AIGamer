@@ -21,8 +21,10 @@ scenes:
         via: "gui"
         hint: "Tap the bottom-right house icon labeled '回城' to return to the outdoor town map."
     spatial_hints:
+      - target: "floor_and_doorway_geometry"
+        hint: "CRITICAL FLOOR RULE: Gray stone tiles = the open main north-south corridor connecting top hall to bottom hall. Brown wooden planks = walled rooms (left-side wards have doorways on their RIGHT/EAST wall; the right-side pharmacy counter room has its exit doorway at its LOWER-LEFT). NEVER target a point on the other side of a wall or wooden counter—FIRST use walk_to_point to step through the visible doorway onto the gray stone corridor, THEN walk_to_point straight along the gray stone corridor."
       - target: "copper_coins"
-        hint: "Stacks of brown copper coins lie along the main gray stone corridor and beside patient room doorways. Walk directly over them with NavigationController to auto-collect."
+        hint: "Stacks of brown copper coins lie along the main gray stone corridor and right outside ward doorways. Use `mode='walk_to_point'` with exact (target_x_norm, target_y_norm) read from the cyan coordinate grid to walk directly over visible coin stacks."
       - target: "antitoxin_and_floor_items"
         hint: "Collectible items (copper coin stacks, glowing floor drops, blue diamonds) ALWAYS sit on the floor/corridor or outside ward doorways. Floating white/green bubbles directly above patient beds (`+`, mortar/bowl, syringe, leaf, thumbs-up) are PATIENT TREATMENT STATUS UI icons (handled automatically by clinic staff), NOT collectible floor items—do NOT walk into beds trying to pick them up."
       - target: "golden_chest_npc"
