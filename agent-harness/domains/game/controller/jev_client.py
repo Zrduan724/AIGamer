@@ -82,6 +82,33 @@ class JevNavDecision(BaseModel):
     usage: dict[str, Any] = Field(default_factory=dict)
 
 
+class JevGuiDecision(BaseModel):
+    """Structured output returned by one parallel Jev System One GUI fan-out call."""
+
+    action: str  # click_target | dismiss_popup | scroll_down | scroll_up | wait | done | escalate
+    action_confidence: float = 0.0
+    action_probabilities: dict[str, float] = Field(default_factory=dict)
+    goal_completed_prob: float = 0.0
+    target_visible_prob: float = 0.0
+    popup_blocking_prob: float = 0.0
+    target_box: JevBox | None = None
+    popup_close_box: JevBox | None = None
+    decide_ms: int = 0
+    model: str = ""
+    usage: dict[str, Any] = Field(default_factory=dict)
+
+
+DEFAULT_GUI_ACTION_CRITERIA: dict[str, str] = {
+    "click_target": "The requested UI button, icon, entry, or tab is clearly visible and should be tapped now.",
+    "dismiss_popup": "A modal popup, reward overlay ('恭喜获得', '离线收入'), or dialog blocks the goal and should be dismissed/claimed first.",
+    "scroll_down": "A scrollable panel or list is open, and the desired item is likely further down (swipe upward to reveal lower items).",
+    "scroll_up": "A scrollable panel or list is open, and the desired item is likely further up (swipe downward to reveal upper items).",
+    "wait": "The screen is mid-transition, loading, or playing an animation; wait briefly.",
+    "done": "The goal completion condition is already satisfied on screen.",
+    "escalate": "Unexpected state or error that cannot be resolved with the available UI actions.",
+}
+
+
 DEFAULT_DIRECTION_CRITERIA: dict[str, str] = {
     "move_N": "Arrow 1:N pointing straight up toward the top of the screen",
     "move_NE": "Arrow 2:NE pointing up-right",
@@ -290,6 +317,213 @@ class JevDecisionClient:
             offscreen_hint=offscreen_hint,
             include_box=include_box,
             reference_image=reference_image,
+        )
+
+    @staticmethod
+    def _parse_box(box_ans: Any) -> JevBox | None:
+        if isinstance(box_ans, dict) and isinstance(box_ans.get("box"), dict):
+            b = box_ans["box"]
+            return JevBox(
+                left=float(b["left"]),
+                top=float(b["top"]),
+                right=float(b["right"]),
+                bottom=float(b["bottom"]),
+                confidence=float(box_ans.get("confidence", 0.0)),
+            )
+        return None
+
+    def decide_gui_sync(
+        self,
+        *,
+        image_bytes: bytes,
+        image_format: str = "jpg",
+        objective: str,
+        target_description: str,
+        completion_criteria: str,
+        allowed_actions: list[str] | None = None,
+        recent_actions: list[str] | None = None,
+        hint: str = "",
+        reference_image: tuple[bytes, str] | None = None,
+    ) -> JevGuiDecision:
+        """
+        Execute a single parallel Jev System One fan-out call for discrete GUI control:
+          - Choice: `action` (click_target / dismiss_popup / scroll_down / scroll_up / wait / done / escalate)
+          - Noul:   `goal_completed`, `target_visible`, `popup_blocking`
+          - Box:    `target_box`, `popup_close_box`
+        """
+        t0 = time.monotonic()
+        screen_key = "frame-current"
+        assets: dict[str, Any] = {
+            screen_key: {
+                "type": "image",
+                "format": image_format.lower(),
+                "data_base64": base64.b64encode(image_bytes).decode("ascii"),
+            }
+        }
+        state: dict[str, Any] = {
+            "screen": screen_key,
+            "objective": objective,
+            "completion_criteria": completion_criteria,
+        }
+        if recent_actions:
+            state["recent_actions"] = recent_actions[-5:]
+        if hint:
+            state["hint"] = hint
+        if reference_image is not None:
+            ref_bytes, ref_fmt = reference_image
+            ref_key = "target-reference"
+            assets[ref_key] = {
+                "type": "image",
+                "format": ref_fmt.lower(),
+                "data_base64": base64.b64encode(ref_bytes).decode("ascii"),
+            }
+            state["target_reference_image"] = ref_key
+
+        criteria = (
+            {k: DEFAULT_GUI_ACTION_CRITERIA[k] for k in allowed_actions if k in DEFAULT_GUI_ACTION_CRITERIA}
+            if allowed_actions
+            else dict(DEFAULT_GUI_ACTION_CRITERIA)
+        )
+
+        questions: dict[str, Any] = {
+            "action": {
+                "type": "choice",
+                "instructions": (
+                    f"Look at the mobile game screenshot in `screen`. The user's UI objective is: {objective}. "
+                    f"Completion criteria: {completion_criteria}. "
+                    f"Choose the single best next discrete UI action."
+                ),
+                "criteria": criteria,
+            },
+            "goal_completed": {
+                "type": "noul",
+                "instructions": f"Is the following completion condition already satisfied in `screen`: {completion_criteria}?",
+            },
+            "target_visible": {
+                "type": "noul",
+                "instructions": f"Is {target_description} clearly visible and tappable in `screen`?",
+            },
+            "popup_blocking": {
+                "type": "noul",
+                "instructions": (
+                    "Is a modal popup, reward overlay ('恭喜获得', '离线收入'), notice dialog, or "
+                    "confirmation prompt currently covering `screen`?"
+                ),
+            },
+            "target_box": {
+                "type": "box",
+                "instructions": f"{target_description} in `screen`",
+            },
+            "popup_close_box": {
+                "type": "box",
+                "instructions": (
+                    "the primary claim/confirm/close button (such as '领取', '确定', 'X', or '点击屏幕继续' area) "
+                    "on any active popup in `screen`"
+                ),
+            },
+        }
+
+        payload = {
+            "model": self.model,
+            "state": state,
+            "assets": assets,
+            "questions": questions,
+        }
+        raw = self._post_json_sync(payload)
+        decide_ms = max(1, int((time.monotonic() - t0) * 1000))
+        answers = raw.get("answers", {})
+
+        act_ans = answers.get("action", {})
+        done_ans = answers.get("goal_completed", {})
+        vis_ans = answers.get("target_visible", {})
+        pop_ans = answers.get("popup_blocking", {})
+
+        return JevGuiDecision(
+            action=str(act_ans.get("choice", "escalate")),
+            action_confidence=float(act_ans.get("confidence", 0.0)),
+            action_probabilities={
+                str(k): float(v) for k, v in (act_ans.get("probabilities") or {}).items()
+            },
+            goal_completed_prob=float(done_ans.get("noul", 0.0)),
+            target_visible_prob=float(vis_ans.get("noul", 0.0)),
+            popup_blocking_prob=float(pop_ans.get("noul", 0.0)),
+            target_box=self._parse_box(answers.get("target_box")),
+            popup_close_box=self._parse_box(answers.get("popup_close_box")),
+            decide_ms=decide_ms,
+            model=str(raw.get("model", self.model)),
+            usage=dict(raw.get("usage") or {}),
+        )
+
+    async def decide_gui(
+        self,
+        *,
+        image_bytes: bytes,
+        image_format: str = "jpg",
+        objective: str,
+        target_description: str,
+        completion_criteria: str,
+        allowed_actions: list[str] | None = None,
+        recent_actions: list[str] | None = None,
+        hint: str = "",
+        reference_image: tuple[bytes, str] | None = None,
+    ) -> JevGuiDecision:
+        return await asyncio.to_thread(
+            self.decide_gui_sync,
+            image_bytes=image_bytes,
+            image_format=image_format,
+            objective=objective,
+            target_description=target_description,
+            completion_criteria=completion_criteria,
+            allowed_actions=allowed_actions,
+            recent_actions=recent_actions,
+            hint=hint,
+            reference_image=reference_image,
+        )
+
+    def check_state_sync(
+        self,
+        *,
+        image_bytes: bytes,
+        questions: dict[str, str],
+        image_format: str = "jpg",
+    ) -> tuple[dict[str, float], int]:
+        """Lightweight multi-Noul screen state probe (1 parallel call for scene/state verification)."""
+        t0 = time.monotonic()
+        screen_key = "frame-probe"
+        payload = {
+            "model": self.model,
+            "state": {"screen": screen_key},
+            "assets": {
+                screen_key: {
+                    "type": "image",
+                    "format": image_format.lower(),
+                    "data_base64": base64.b64encode(image_bytes).decode("ascii"),
+                }
+            },
+            "questions": {
+                k: {"type": "noul", "instructions": instr} for k, instr in questions.items()
+            },
+        }
+        raw = self._post_json_sync(payload)
+        ms = max(1, int((time.monotonic() - t0) * 1000))
+        probs = {
+            k: float((raw.get("answers", {}).get(k) or {}).get("noul", 0.0))
+            for k in questions
+        }
+        return probs, ms
+
+    async def check_state(
+        self,
+        *,
+        image_bytes: bytes,
+        questions: dict[str, str],
+        image_format: str = "jpg",
+    ) -> tuple[dict[str, float], int]:
+        return await asyncio.to_thread(
+            self.check_state_sync,
+            image_bytes=image_bytes,
+            questions=questions,
+            image_format=image_format,
         )
 
 
