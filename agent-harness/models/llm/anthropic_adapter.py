@@ -40,7 +40,7 @@ class AnthropicMessagesAdapter(ModelAdapter):
         api_key: str | None = None,
         base_url: str | None = None,
         blob_root: Path | None = None,
-        max_tokens: int = 1024,
+        max_tokens: int = 4096,
         thinking_budget_tokens: int | None = 192,
         timeout_s: float = 60.0,
     ) -> None:

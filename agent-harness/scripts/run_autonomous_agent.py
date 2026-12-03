@@ -34,7 +34,7 @@ from core.loop import run_agent
 from core.session import Session
 from domains.game.controller.jev_client import JevDecisionClient, load_env_file
 from domains.game.domain import create_live_autonomous_game_domain
-from domains.game.env.scrcpy_driver import ScrcpyClient
+from domains.game.env.scrcpy_driver import ScrcpyClient, ScrcpyVideoRecorder
 from domains.game.memory.sash_memory import SashMemoryManager
 from domains.game.memory.topology_memory import EpisodicPlaybookMemory, SemanticTopologyMemory
 from domains.game.profile import load_game_profile
@@ -82,6 +82,8 @@ async def run_live_autonomous(
     model_override: str | None,
     max_steps: int,
     timeout_s: float,
+    record_video: str | None = None,
+    record_fps: int = 20,
 ) -> None:
     model_name, api_key, base_url = _resolve_system2_credentials(model_override)
     active_profile = load_game_profile(profile_arg)
@@ -151,6 +153,18 @@ async def run_live_autonomous(
         budget = Budget(max_steps=max_steps, max_wall_seconds=timeout_s)
         cancel = CancellationToken()
 
+        recorder: ScrcpyVideoRecorder | None = None
+        video_out: Path | None = None
+        if record_video:
+            video_out = (
+                run_dir / f"{session.session_id}.mp4"
+                if record_video.lower() == "auto"
+                else Path(record_video)
+            )
+            recorder = ScrcpyVideoRecorder(scrcpy, video_out, fps=record_fps)
+            recorder.start()
+            print(f"[REC] Recording screen to {video_out} @ {record_fps} fps")
+
         def _on_step(step_num: int, sess: Session) -> None:
             ws = sash_mgr.get_state(sess.state)
             last_ev = sess.events[-1] if sess.events else None
@@ -160,19 +174,27 @@ async def run_live_autonomous(
                 f"upper_ms={len(ws.milestones)} | {preview}"
             )
 
-        res = await run_agent(
-            task,
-            session=session,
-            model=adapter,
-            context_builder=ctx_engine,
-            tool_runtime=tool_runtime,
-            tracer=tracer,
-            budget=budget,
-            cancel=cancel,
-            memory=episodic_mem,
-            checkpoint_hook=session_store,
-            on_step=_on_step,
-        )
+        try:
+            res = await run_agent(
+                task,
+                session=session,
+                model=adapter,
+                context_builder=ctx_engine,
+                tool_runtime=tool_runtime,
+                tracer=tracer,
+                budget=budget,
+                cancel=cancel,
+                memory=episodic_mem,
+                checkpoint_hook=session_store,
+                on_step=_on_step,
+            )
+        finally:
+            if recorder is not None:
+                saved_vid = recorder.stop()
+                print(
+                    f"[REC] Saved screen recording -> {saved_vid} "
+                    f"({recorder.frames_written} frames)"
+                )
 
         print("\n=== AUTONOMOUS SYSTEM TWO REPORT ===")
         print(
@@ -218,6 +240,12 @@ def main() -> None:
     parser.add_argument("--model", default=None)
     parser.add_argument("--max-steps", type=int, default=40)
     parser.add_argument("--timeout", type=float, default=360.0)
+    parser.add_argument(
+        "--record",
+        default=None,
+        help="Optional MP4 output path to record live gameplay (or 'auto' for runs/autonomous_s2/<session_id>.mp4)",
+    )
+    parser.add_argument("--record-fps", type=int, default=20)
     args = parser.parse_args()
 
     asyncio.run(
@@ -228,6 +256,8 @@ def main() -> None:
             model_override=args.model,
             max_steps=args.max_steps,
             timeout_s=args.timeout,
+            record_video=args.record,
+            record_fps=args.record_fps,
         )
     )
 

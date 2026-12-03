@@ -102,8 +102,19 @@ async def run_agent(
                 )
 
                 if not response.tool_calls:
+                    if not response.text.strip():
+                        empty_retries = int(session.state.get("_empty_response_retries", 0))
+                        if empty_retries < 2:
+                            session.state["_empty_response_retries"] = empty_retries + 1
+                            session.append_user(
+                                "[System] Your last response contained neither a tool call nor a final summary "
+                                "(likely truncated during thinking). Continue with the next tool call or provide "
+                                "your concise final summary now."
+                            )
+                            continue
                     session.mark_finished(status="completed", final_output=response.text)
                     break
+                session.state["_empty_response_retries"] = 0
 
                 for call in response.tool_calls:
                     active_cancel.raise_if_cancelled()
