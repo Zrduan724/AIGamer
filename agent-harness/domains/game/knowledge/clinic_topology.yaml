@@ -23,6 +23,8 @@ scenes:
     spatial_hints:
       - target: "copper_coins"
         hint: "Stacks of brown copper coins lie along the main gray stone corridor and beside patient room doorways. Walk directly over them with NavigationController to auto-collect."
+      - target: "antitoxin_and_floor_items"
+        hint: "Collectible items (copper coin stacks, glowing floor drops, blue diamonds) ALWAYS sit on the floor/corridor or outside ward doorways. Floating white/green bubbles directly above patient beds (`+`, mortar/bowl, syringe, leaf, thumbs-up) are PATIENT TREATMENT STATUS UI icons (handled automatically by clinic staff), NOT collectible floor items—do NOT walk into beds trying to pick them up."
       - target: "golden_chest_npc"
         hint: "Emergency Treasure Chest (急诊宝箱) appears as a glowing treasure chest icon / NPC with a yellow-red gift bubble in the upper clinic hall. Note: lower-level accounts or already-claimed sessions may have NO emergency chest present; after inspecting the main upper & lower hall, if none is visible, report it as unavailable/not spawned."
       - target: "recruit_board"
@@ -30,6 +32,7 @@ scenes:
     pitfalls:
       - "Approaching a treasure NPC or recruitment board immediately pops up a full-screen dimmed '恭喜获得' overlay. NavigationController will stop and escalate; immediately call GuiController to dismiss it before continuing."
       - "Entering the clinic often triggers an '离线收入' (Offline Income) popup with a yellow '领取' button; claim and close it first."
+      - "Do NOT mistake floating patient-bed status icons (`+`, mortar, green medicine/arrow icons over beds) for floor collectibles; only collect visible floor coin stacks or glowing ground items."
 
   modal_popup:
     description: "A full-screen dimmed overlay ('恭喜获得'), half-screen card ('离线收入'), notice dialog ('提示'), or character dialogue ('点击继续') is covering normal gameplay."

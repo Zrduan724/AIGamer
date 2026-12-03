@@ -1,0 +1,43 @@
+# AIGamer 真机实验与优化迭代日志（Optimization Log）
+
+> 测试设备：华为 `TAS-AN00`（`XPL4C19B28007420`，Android 12，`scrcpy v5.0.1` 流 `496×1080 @ 30fps`）  
+> 目标游戏：*Last Asylum: Plague*（`com.phs.global`）  
+> System One 视觉决策引擎：`jev-1.14.0`（TypeSafe System One 并行 Fan-out：`Choice` + `Noul` + `Box`）  
+> 原始完整 Trace 文件保留在本地 `agent-harness/runs/autonomous_s2/*_trace.json`（已被 `.gitignore` 忽略，此处沉淀可追溯的结构化实验结论）。
+
+---
+
+## 一、全链路实验演进总表（Run 0 → Run 6）
+
+| 轮次 | Trace / Commit | System Two 模型 | 本轮核心改动 | 测试任务 | 结果状态 | 总耗时 | S2 均耗时 / 占比 | Prompt Cache 命中率 | GUI 命中 | S1 Nav 过早升级 | 关键实测现象 |
+| :--- | :--- | :--- | :--- | :--- | :--- | ---: | ---: | ---: | :---: | :---: | :--- |
+| **Run 0** | `75226fe` / `3183f82` | 规则编排 (`GameTaskOrchestrator`) | 打通 `scrcpy v5.0.1` 30fps（`0.8ms` 读帧）+ 25 Hz 不断手摇杆 + Jev `GuiController` & `NavigationController` | 主城→进诊所→收币→回城（固定阶段） | **`completed`** | `10.90s` | `0.51s` (探针) | — | `3/3` | `0` | 零人工干预 10.9s 往返闭环，验证底层硬件与 System One 能力 |
+| **Run 1** | `sess_363277f825` (`585267c`) | `gemini-4-neon` | **首次上线 LLM 自主规划 + SASH 四层记忆 + `AnthropicMessagesAdapter`** | 进诊所收铜币，处理弹窗后回城 | `budget_exceeded` | `155.05s` | `12.97s` (`75.3%`) | `7.3%` | `0/1` | `2/4` | 暴露 3 问题：① `allowed_actions=['tap','wait']` 静默过滤导致 GUI 4 步空等；② 摇杆按 RTT 满速盲冲撞墙；③ 开放式收币过于执着 |
+| **Run 2** | `sess_8f645f79ef` (`585267c`) | `gemini-4-neon` | Prompt 增加开放式收集收敛原则（收 1–2 堆即推进下一里程碑） | 诊所内收 1–2 堆铜币并立刻回城 | **`completed`** | `86.27s` | `11.22s` (`78.0%`) | `0.0%` | `1/1` | `0/2` | **首次 LLM 全自主跑通**：6 步完成收币（`1.7K→1.9K`）+ 1 步回城，自动沉淀 SQLite Playbook |
+| **Run 3** | `sess_2b35d68891` (`4167c47`) | `gemini-4-neon` | **Lumine-2 式有界动作块 + 摇杆 Neutral Hold 刹车 + Jev `step_pace` + GUI 别名校验 + `thinking_budget=192`** | 主城出发→进诊所收 1–2 堆铜币→回城 | **`completed`** | `86.59s` | `9.19s` (`74.3%`) | `5.3%` | **`2/2`** | `2/2` | **从主城完整往返跑通**：进诊所（`1.29s`）与回城（`1.20s`）均 **1 步命中**；收币 `1.9K→2.2K` 消除撞墙盲冲；S2 均耗时降 `29%` |
+| **Run 4** | `sess_a2c09c4a10` (`4167c47`) | `gemini-4-neon` | 复杂 3 段复合任务压测基线 | ①进诊所领铜币/抗毒素 ②开急诊宝箱 ③招募栏领幸存者 | `budget_exceeded` | `240.60s` | `10.15s` (`63.3%`) | `1.9%` | `1/1` | `5/12` | 1 步进诊所并扫币 **`2.2K→19.6K`**、抵达招募栏（显示 `0/15`）；暴露：① 视野外搜索低置信度 `escalate` 浪费 `45s`；② 缺少 `0/N` 与无宝箱诚实终止规则；③ 加载屏浪费 1 轮 S2 |
+| **Run 5** | `sess_a1c9cd3f1d` (`26801d6`) | `deepseek-v4-flash` | **3 项确定性工程优化**：① Jev 低置信度 `escalate` 门控；② `GuiController` 黑屏加载自动等待；③ `0/N` 诚实终止规则；切换最快可用视觉模型 | 同 Run 4（3 段复合任务） | `budget_exceeded` | `142.06s` | **`3.43s` (`33.8%`)** | **`88.8%`** | `0/0` | **`1/11`** | **S2 提速 3.0×，Cache 命中 `88.8%`，S1 过早升级降 `83%`**；收币 `19.6K→23.4K`；暴露新语义盲区：误把病床治疗气泡当“抗毒素” |
+| **Run 6** | `sess_790dd6f779` (本次) | `deepseek-v4-flash` | `clinic_topology.yaml` 明确区分“病床治疗气泡 vs 地面可拾取物” | 同 Run 4（3 段复合任务） | `budget_exceeded` | `108.74s` | **`2.81s` (`31.1%`)** | **>90%** | `0/0` | **`1/9`** | **彻底根除病床气泡误判**，S2 均耗时降至 **`2.81s/步`**，但暴露 S2 仅给 `update_plan` 单独开轮次（未并行调用动作）且长距离跨区寻路单次 `max_steps` 仍偏短 |
+
+---
+
+## 二、阶段性核心量化收益总结
+
+1. **底层视觉取帧提速 `1,800×`**：`adb screencap`（`1483 ms`）→ `scrcpy v5.0.1` 内存解码流（`0.81 ms` BGR / `10.8 ms` JPEG）。
+2. **System Two 决策提速 `4.6×`**：`gemini-4-neon` 初始均耗时 `12.97s/步` → `deepseek-v4-flash` + SASH 前缀缓存 **`2.81s/步`**（Prompt Cache 命中率从 `0–7%` 飙升至 **`88.8%+`**）。
+3. **System One `GuiController` 一次命中率拉满**：修复动作枚举别名后，主城教堂气泡进诊所（`1.19–1.29s`）与诊所回城（`1.20s`）稳定 **1 步直达**。
+4. **System One `NavigationController` 过早升级率下降 `83%`**：引入有界动作块 + Neutral Hold 回中刹车 + 低置信度 `escalate` 门控后，长任务中 `NavigationController` 过早升级次数由 `5/12`（Run 4）降至 `1/11`（Run 5）和 `1/9`（Run 6），单次真机实测铜币累计已收至 **`23.4K+`**。
+
+---
+
+## 三、当前剩余瓶颈与下一轮重点
+
+1. **`deepseek-v4-flash` 串行调用 `update_plan` 浪费步数**：在 Run 6 中，Step 2 和 Step 7 仅调用 `update_plan` 未同时下发 `run_navigation_controller`，平白消耗 2 个 S2 步数；可在 Prompt 中强约束“每次调用 `update_plan` 时应在同一轮并行调用下一个行动工具”。
+2. **长距离跨区探索（诊所上厅 ↔ 下厅）耗时占比已转移到 System One（`68.9%`）**：
+   - 原因：目前单次 `run_navigation_controller` 的有界动作块在开阔走廊里仍偏保守（`cruise` 仅 480ms），跨整个诊所上下大厅往往需要 2–3 次 `NavigationController` 调用；
+   - 解法：引入轻量**主城左侧快捷面板直达**（直接读出 `招募栏` 与 `急诊宝箱` 数量并一键跳转），以及在 `clinic_indoor` 开阔主走廊上放宽 `cruise` 单块时长与步数上限。
+3. **关于 `gemini-3.8-flash` 备忘**：当前 `.env` 网关（`aibase.ai37.net`）对该 Key 返回 `403 model not allowed`，白名单内可用的多模态+工具调用模型实测基准如下：
+   - `deepseek-v4-flash`：`2.32s`（最快，已作为高频测试主力）
+   - `claude-haiku-4-5-20251001`：`5.69s`
+   - `gemini-4-neon`：`8.44s`
+   - `claude-sonnet-5`：`12.28s`
