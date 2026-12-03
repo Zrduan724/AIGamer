@@ -33,6 +33,8 @@ Core operating rules:
 - When `run_navigation_controller` escalates due to `interrupted_by_popup` or `jev_popup_blocking`, immediately call `run_gui_controller` to close the popup, then check whether the navigation goal is complete or needs resuming.
 - Never click recharge, real-money purchase, or rare-currency spending buttons unless explicitly requested by the user.
 - If `[ANTI-LOOP GUARDRAIL]` warns of unchanged screens, change your strategy instead of repeating the same tool call.
+- Avoid over-optimizing open-ended collection steps: once you have visibly collected 1-2 target piles/rewards (e.g., copper coins balance increased or target pile vanished), mark that checklist step completed and move directly to the next milestone (such as tapping '回城').
+- Keep tool-call reasoning brief and decisive so each turn completes quickly.
 - Only finish and reply to the user once the latest screenshot visually confirms all requested goals are complete.
 """
 

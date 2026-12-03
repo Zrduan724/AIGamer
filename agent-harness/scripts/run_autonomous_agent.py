@@ -37,6 +37,7 @@ from domains.game.domain import create_live_autonomous_game_domain
 from domains.game.env.scrcpy_driver import ScrcpyClient
 from domains.game.memory.sash_memory import SashMemoryManager
 from domains.game.memory.topology_memory import EpisodicPlaybookMemory, SemanticTopologyMemory
+from models.llm.anthropic_adapter import AnthropicMessagesAdapter
 from models.llm.openai_adapter import OpenAIModelAdapter
 from storage.blob_store import BlobStore
 from storage.session_store import SessionStore
@@ -125,12 +126,21 @@ async def run_live_autonomous(
             transforms=domain.context_transforms,
         )
 
-        adapter = OpenAIModelAdapter(
-            model=model_name,
-            api_key=api_key,
-            base_url=base_url,
-            blob_root=blob_store.root_dir,
-        )
+        use_anthropic = bool(base_url and "anthropic" in base_url.lower())
+        if use_anthropic:
+            adapter = AnthropicMessagesAdapter(
+                model=model_name,
+                api_key=api_key,
+                base_url=base_url,
+                blob_root=blob_store.root_dir,
+            )
+        else:
+            adapter = OpenAIModelAdapter(
+                model=model_name,
+                api_key=api_key,
+                base_url=base_url,
+                blob_root=blob_store.root_dir,
+            )
 
         session = Session(domain="game_live", task=task)
         budget = Budget(max_steps=max_steps, max_wall_seconds=timeout_s)
