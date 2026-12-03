@@ -107,6 +107,7 @@ async def run_agent(
 
                 for call in response.tool_calls:
                     active_cancel.raise_if_cancelled()
+                    session.state["event_count"] = len(session.events)
                     result = await tool_runtime.execute(
                         call,
                         parent_span_id=root_span.id,

@@ -30,11 +30,16 @@ def game_high_risk_permission_rule(
     Intercepts high-risk game operations (recharge, rare currency spending, gear dismantling)
     using either target_id/label arguments or the latest Observation bounding boxes.
     """
-    if tool.name not in ("click", "run_visual_controller"):
+    if tool.name not in (
+        "click",
+        "run_visual_controller",
+        "run_gui_controller",
+        "run_navigation_controller",
+    ):
         return None
 
     # Check explicit target label / objective strings
-    for key in ("target_id", "objective", "instructions"):
+    for key in ("target_id", "objective", "instructions", "goal", "target_description"):
         val = str(arguments.get(key, "")).lower()
         for kw in HIGH_RISK_KEYWORDS:
             if kw in val:

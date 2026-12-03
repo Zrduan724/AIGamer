@@ -1,0 +1,213 @@
+r"""
+Autonomous System Two Game Agent Runner (Gemini 4 Neon + SASH 4-Layer Memory + Jev System One).
+
+Reads credentials from `agent-harness/.env`:
+  TYPESAFE_API_KEY=...
+  SYSTEM2_API_KEY=...        (or GEMINI_API_KEY / OPENAI_API_KEY)
+  SYSTEM2_BASE_URL=...       (OpenAI-compatible endpoint serving Gemini 4 Neon)
+  SYSTEM2_MODEL=gemini-4-neon  (default; override via --model or env)
+
+Usage:
+  python scripts/run_autonomous_agent.py \
+      --serial XPL4C19B28007420 \
+      --task "帮我进入诊所收集地上的铜币，如果有弹窗或对话就处理掉，收集完后返回主城"
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core.budget import Budget, CancellationToken
+from core.config import ContextConfig
+from core.context import ContextEngine
+from core.events import EventTracer
+from core.loop import run_agent
+from core.session import Session
+from domains.game.controller.jev_client import JevDecisionClient, load_env_file
+from domains.game.domain import create_live_autonomous_game_domain
+from domains.game.env.scrcpy_driver import ScrcpyClient
+from domains.game.memory.sash_memory import SashMemoryManager
+from domains.game.memory.topology_memory import EpisodicPlaybookMemory, SemanticTopologyMemory
+from models.llm.openai_adapter import OpenAIModelAdapter
+from storage.blob_store import BlobStore
+from storage.session_store import SessionStore
+from tools.permissions import PermissionPolicy
+from tools.registry import ToolRegistry
+from tools.runtime import ToolRuntime
+
+
+def _resolve_system2_credentials(model_override: str | None) -> tuple[str, str, str | None]:
+    load_env_file(ROOT / ".env")
+    model = (
+        model_override
+        or os.environ.get("SYSTEM2_MODEL")
+        or os.environ.get("GEMINI_MODEL")
+        or "gemini-4-neon"
+    )
+    api_key = (
+        os.environ.get("SYSTEM2_API_KEY")
+        or os.environ.get("GEMINI_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+    )
+    base_url = (
+        os.environ.get("SYSTEM2_BASE_URL")
+        or os.environ.get("GEMINI_BASE_URL")
+        or os.environ.get("OPENAI_BASE_URL")
+    )
+    if not api_key:
+        raise ValueError(
+            "Missing System Two API key. Add SYSTEM2_API_KEY (and SYSTEM2_BASE_URL / SYSTEM2_MODEL) "
+            f"to {ROOT / '.env'}."
+        )
+    return model, api_key, base_url
+
+
+async def run_live_autonomous(
+    *,
+    serial: str,
+    task: str,
+    model_override: str | None,
+    max_steps: int,
+    timeout_s: float,
+) -> None:
+    model_name, api_key, base_url = _resolve_system2_credentials(model_override)
+    jev = JevDecisionClient()
+
+    run_dir = ROOT / "runs" / "autonomous_s2"
+    blob_store = BlobStore(run_dir / "blobs")
+    session_store = SessionStore(run_dir / "memory.db")
+    episodic_mem = EpisodicPlaybookMemory(session_store)
+    sash_mgr = SashMemoryManager(max_upper_milestones=5, max_lower_frames=2)
+    topo_mem = SemanticTopologyMemory()
+
+    with ScrcpyClient(serial=serial, max_size=1080, max_fps=30) as scrcpy:
+        print(
+            f"[OK] Connected {scrcpy.device_name} ({scrcpy.screen_width}x{scrcpy.screen_height}) | "
+            f"System2={model_name} | System1={jev.model}"
+        )
+        await asyncio.sleep(0.35)
+
+        domain = create_live_autonomous_game_domain(
+            scrcpy_client=scrcpy,
+            jev_client=jev,
+            blob_store=blob_store,
+            sash_manager=sash_mgr,
+            topology_memory=topo_mem,
+            include_atomic_fallbacks=True,
+        )
+
+        tracer = EventTracer()
+        registry = ToolRegistry()
+        for tool in domain.tools:
+            registry.register(tool)
+        permissions = PermissionPolicy(rules=domain.permission_rules)
+        tool_runtime = ToolRuntime(registry, tracer, permissions=permissions)
+
+        # Keep ContextEngine raw window generous so SashContextTransform owns Upper/Lower sash budgeting
+        ctx_engine = ContextEngine(
+            system_prompt=domain.instructions,
+            static_rules=domain.static_rules,
+            config=ContextConfig(
+                max_image_frames=8,
+                compact_threshold_messages=36,
+                keep_recent_messages=16,
+                enable_prompt_cache_layout=True,
+            ),
+            transforms=domain.context_transforms,
+        )
+
+        adapter = OpenAIModelAdapter(
+            model=model_name,
+            api_key=api_key,
+            base_url=base_url,
+            blob_root=blob_store.root_dir,
+        )
+
+        session = Session(domain="game_live", task=task)
+        budget = Budget(max_steps=max_steps, max_wall_seconds=timeout_s)
+        cancel = CancellationToken()
+
+        def _on_step(step_num: int, sess: Session) -> None:
+            ws = sash_mgr.get_state(sess.state)
+            last_ev = sess.events[-1] if sess.events else None
+            preview = last_ev.message.text.splitlines()[0][:100] if last_ev else ""
+            print(
+                f"  [S2 STEP {step_num:02d}] scene={ws.current_scene:14s} "
+                f"upper_ms={len(ws.milestones)} | {preview}"
+            )
+
+        res = await run_agent(
+            task,
+            session=session,
+            model=adapter,
+            context_builder=ctx_engine,
+            tool_runtime=tool_runtime,
+            tracer=tracer,
+            budget=budget,
+            cancel=cancel,
+            memory=episodic_mem,
+            checkpoint_hook=session_store,
+            on_step=_on_step,
+        )
+
+        print("\n=== AUTONOMOUS SYSTEM TWO REPORT ===")
+        print(
+            f"status={res.session.status} | s2_steps={res.session.step} | "
+            f"budget={res.budget_summary}"
+        )
+        print(f"final_output:\n{res.session.final_output}")
+
+        trace_out = run_dir / f"{res.session.session_id}_trace.json"
+        trace_out.write_text(
+            json.dumps(
+                {
+                    "session_id": res.session.session_id,
+                    "task": task,
+                    "status": res.session.status,
+                    "steps": res.session.step,
+                    "final_output": res.session.final_output,
+                    "budget": res.budget_summary,
+                    "events": [e.model_dump() for e in tracer.events],
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        print(f"[OK] Saved full trace -> {trace_out}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="System Two Autonomous Mobile Game Agent (Gemini 4 Neon + Jev)")
+    parser.add_argument("--serial", default="XPL4C19B28007420")
+    parser.add_argument(
+        "--task",
+        default="帮我进入诊所收集地上的铜币，如果有弹窗或对话就处理掉，收集完后返回主城",
+    )
+    parser.add_argument("--model", default=None)
+    parser.add_argument("--max-steps", type=int, default=16)
+    parser.add_argument("--timeout", type=float, default=120.0)
+    args = parser.parse_args()
+
+    asyncio.run(
+        run_live_autonomous(
+            serial=args.serial,
+            task=args.task,
+            model_override=args.model,
+            max_steps=args.max_steps,
+            timeout_s=args.timeout,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -42,11 +42,17 @@ class OpenAIModelAdapter(ModelAdapter):
     def _encode_image(self, ref: str, mime_type: str) -> str:
         path = Path(ref)
         if not path.is_absolute() and self._blob_root is not None:
-            candidate = self._blob_root / ref
+            clean = ref.replace("\\", "/")
+            if clean.startswith("blobs/"):
+                candidate = self._blob_root / clean[len("blobs/") :]
+            else:
+                candidate = self._blob_root / clean
             if candidate.exists():
                 path = candidate
+        ext = path.suffix.lower()
+        effective_mime = "image/jpeg" if ext in (".jpg", ".jpeg") else mime_type
         data = base64.b64encode(path.read_bytes()).decode("ascii")
-        return f"data:{mime_type};base64,{data}"
+        return f"data:{effective_mime};base64,{data}"
 
     def _to_openai_messages(self, messages: list[Message]) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []

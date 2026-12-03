@@ -6,15 +6,25 @@ from domains.game.controller.jev_client import JevDecisionClient
 from domains.game.controller.verifier import TwoTierVerifier
 from domains.game.env.android import GameEnvironment
 from domains.game.env.scrcpy_driver import ScrcpyClient
-from domains.game.instructions.prompts import GAME_STATIC_RULES, GAME_SYSTEM_PROMPT
+from domains.game.instructions.prompts import (
+    GAME_STATIC_RULES,
+    GAME_SYSTEM_PROMPT,
+    LIVE_SYSTEM_TWO_PROMPT,
+)
+from domains.game.memory.sash_memory import SashContextTransform, SashMemoryManager
+from domains.game.memory.topology_memory import SemanticTopologyMemory
 from domains.game.perception.grounding import PerceptionPipeline
 from domains.game.policies.rules import GameVisualWindowTransform, game_high_risk_permission_rule
 from domains.game.tools.atomic import build_atomic_game_tools
 from domains.game.tools.controller_tools import (
+    build_atomic_fallback_tools,
     build_gui_controller_tool,
     build_navigation_controller_tool,
+    build_observe_screen_tool,
+    build_update_plan_tool,
 )
 from domains.game.tools.visual_controller_tool import build_visual_controller_tool
+from storage.blob_store import BlobStore
 from storage.session_store import SessionStore
 
 
@@ -56,5 +66,73 @@ def create_game_domain(
         metadata={
             "include_visual_controller": include_visual_controller,
             "live_dual_controllers": scrcpy_client is not None and jev_client is not None,
+        },
+    )
+
+
+def create_live_autonomous_game_domain(
+    *,
+    scrcpy_client: ScrcpyClient,
+    jev_client: JevDecisionClient,
+    blob_store: BlobStore,
+    sash_manager: SashMemoryManager | None = None,
+    topology_memory: SemanticTopologyMemory | None = None,
+    include_atomic_fallbacks: bool = True,
+) -> DomainExtension:
+    """
+    Builds the clean System Two Autonomous Game Domain backed by:
+    - Four-layer memory (Working State + SASH Visual Milestones + Semantic Topology + Episodic SQLite)
+    - Peer System One controllers (`run_gui_controller` & `run_navigation_controller`)
+    - Scene observer (`observe_screen`), explicit checklist (`update_plan`), and atomic escape hatches
+    """
+    sash = sash_manager or SashMemoryManager(max_upper_milestones=5, max_lower_frames=2)
+    topo = topology_memory or SemanticTopologyMemory()
+
+    tools = [
+        build_observe_screen_tool(
+            scrcpy_client=scrcpy_client,
+            jev_client=jev_client,
+            blob_store=blob_store,
+            sash_manager=sash,
+        ),
+        build_update_plan_tool(sash_manager=sash),
+        build_gui_controller_tool(
+            scrcpy_client=scrcpy_client,
+            jev_client=jev_client,
+            blob_store=blob_store,
+            sash_manager=sash,
+        ),
+        build_navigation_controller_tool(
+            scrcpy_client=scrcpy_client,
+            jev_client=jev_client,
+            blob_store=blob_store,
+            sash_manager=sash,
+        ),
+    ]
+    if include_atomic_fallbacks:
+        tools.extend(
+            build_atomic_fallback_tools(
+                scrcpy_client=scrcpy_client,
+                blob_store=blob_store,
+                sash_manager=sash,
+            )
+        )
+
+    return DomainExtension(
+        name="game_live",
+        instructions=LIVE_SYSTEM_TWO_PROMPT,
+        static_rules="",
+        tools=tools,
+        context_transforms=[
+            SashContextTransform(
+                sash_manager=sash,
+                topology_lookup=topo.lookup_for_scene,
+            )
+        ],
+        permission_rules=[game_high_risk_permission_rule],
+        metadata={
+            "sash_upper_cap": sash.max_upper_milestones,
+            "sash_lower_cap": sash.max_lower_frames,
+            "include_atomic_fallbacks": include_atomic_fallbacks,
         },
     )
