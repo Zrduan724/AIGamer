@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from core.domain import DomainExtension
 from domains.game.controller.decision_model import DecisionModel, HeuristicFastDecisionModel
 from domains.game.controller.jev_client import JevDecisionClient
@@ -9,12 +11,13 @@ from domains.game.env.scrcpy_driver import ScrcpyClient
 from domains.game.instructions.prompts import (
     GAME_STATIC_RULES,
     GAME_SYSTEM_PROMPT,
-    LIVE_SYSTEM_TWO_PROMPT,
+    build_system_two_prompt,
 )
 from domains.game.memory.sash_memory import SashContextTransform, SashMemoryManager
 from domains.game.memory.topology_memory import SemanticTopologyMemory
 from domains.game.perception.grounding import PerceptionPipeline
 from domains.game.policies.rules import GameVisualWindowTransform, game_high_risk_permission_rule
+from domains.game.profile import GameProfile, load_game_profile
 from domains.game.tools.atomic import build_atomic_game_tools
 from domains.game.tools.controller_tools import (
     build_atomic_fallback_tools,
@@ -75,18 +78,20 @@ def create_live_autonomous_game_domain(
     scrcpy_client: ScrcpyClient,
     jev_client: JevDecisionClient,
     blob_store: BlobStore,
+    profile: str | Path | GameProfile | None = None,
     sash_manager: SashMemoryManager | None = None,
     topology_memory: SemanticTopologyMemory | None = None,
     include_atomic_fallbacks: bool = True,
 ) -> DomainExtension:
     """
-    Builds the clean System Two Autonomous Game Domain backed by:
-    - Four-layer memory (Working State + SASH Visual Milestones + Semantic Topology + Episodic SQLite)
+    Builds a zero-code-pluggable System Two Autonomous Game Domain driven entirely by `GameProfile`:
+    - Four-layer memory (Working State + SASH Visual Milestones + Profile Semantic Topology + Episodic SQLite)
     - Peer System One controllers (`run_gui_controller` & `run_navigation_controller`)
-    - Scene observer (`observe_screen`), explicit checklist (`update_plan`), and atomic escape hatches
+    - Profile-driven scene observer (`observe_screen`), explicit checklist (`update_plan`), and atomic fallbacks
     """
+    active_profile = load_game_profile(profile)
     sash = sash_manager or SashMemoryManager(max_upper_milestones=5, max_lower_frames=2)
-    topo = topology_memory or SemanticTopologyMemory()
+    topo = topology_memory or SemanticTopologyMemory(profile=active_profile)
 
     tools = [
         build_observe_screen_tool(
@@ -94,6 +99,7 @@ def create_live_autonomous_game_domain(
             jev_client=jev_client,
             blob_store=blob_store,
             sash_manager=sash,
+            profile=active_profile,
         ),
         build_update_plan_tool(sash_manager=sash),
         build_gui_controller_tool(
@@ -101,12 +107,14 @@ def create_live_autonomous_game_domain(
             jev_client=jev_client,
             blob_store=blob_store,
             sash_manager=sash,
+            profile=active_profile,
         ),
         build_navigation_controller_tool(
             scrcpy_client=scrcpy_client,
             jev_client=jev_client,
             blob_store=blob_store,
             sash_manager=sash,
+            profile=active_profile,
         ),
     ]
     if include_atomic_fallbacks:
@@ -118,9 +126,15 @@ def create_live_autonomous_game_domain(
             )
         )
 
+    instructions = build_system_two_prompt(
+        game_name=active_profile.game_name,
+        scene_names=active_profile.scene_names_summary(),
+        extra_instructions=active_profile.extra_system_instructions,
+    )
+
     return DomainExtension(
-        name="game_live",
-        instructions=LIVE_SYSTEM_TWO_PROMPT,
+        name=active_profile.domain_name,
+        instructions=instructions,
         static_rules="",
         tools=tools,
         context_transforms=[
@@ -131,6 +145,8 @@ def create_live_autonomous_game_domain(
         ],
         permission_rules=[game_high_risk_permission_rule],
         metadata={
+            "game_id": active_profile.game_id,
+            "game_name": active_profile.game_name,
             "sash_upper_cap": sash.max_upper_milestones,
             "sash_lower_cap": sash.max_lower_frames,
             "include_atomic_fallbacks": include_atomic_fallbacks,

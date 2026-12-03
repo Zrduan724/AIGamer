@@ -61,12 +61,17 @@ class MotionStateEstimator:
         min_displacement_px: float = 2.0,
         min_tracked_points: int = 12,
         dark_overlay_ratio: float = 0.78,
+        dark_overlay_max_luma: float = 56.0,
         stuck_threshold: int = 3,
+        banner_config: dict[str, Any] | None = None,
     ) -> None:
         self.min_displacement_px = min_displacement_px
         self.min_tracked_points = min_tracked_points
         self.dark_overlay_ratio = dark_overlay_ratio
+        self.dark_overlay_max_luma = dark_overlay_max_luma
         self.stuck_threshold = stuck_threshold
+        # Optional game-specific HSV banner heuristic injected from GameProfile.perception.popup_banner
+        self.banner_config = banner_config
 
         self._prev_roi: np.ndarray | None = None
         self._prev_mean_luma: float | None = None
@@ -112,16 +117,33 @@ class MotionStateEstimator:
         ratio = 1.0
         if self._prev_mean_luma is not None and self._prev_mean_luma > 30.0:
             ratio = mean_luma / self._prev_mean_luma
-            if ratio < self.dark_overlay_ratio and mean_luma < 56.0:
+            if ratio < self.dark_overlay_ratio and mean_luma < self.dark_overlay_max_luma:
                 return True, f"sudden_screen_dimming(ratio={ratio:.2f},luma={mean_luma:.1f})", ratio
 
-        # Upper-middle blue/gold '恭喜获得' reward banner signature
-        banner = bgr[int(h * 0.24) : int(h * 0.42), int(w * 0.12) : int(w * 0.88)]
-        hsv = cv2.cvtColor(banner, cv2.COLOR_BGR2HSV)
-        blue_mask = cv2.inRange(hsv, (95, 90, 100), (130, 255, 255))
-        blue_frac = float((blue_mask > 0).mean())
-        if blue_frac >= 0.08:
-            return True, f"reward_banner_detected(blue={blue_frac:.2f})", ratio
+        # Optional game-specific HSV reward banner detector configured via GameProfile
+        cfg = self.banner_config
+        if cfg is None:
+            # Backward-compatible default when no profile is passed
+            cfg = {
+                "enabled": True,
+                "roi_norm": (0.12, 0.24, 0.88, 0.42),
+                "hsv_lower": (95, 90, 100),
+                "hsv_upper": (130, 255, 255),
+                "min_fraction": 0.08,
+                "label": "reward_banner",
+            }
+        if cfg.get("enabled", False):
+            x1n, y1n, x2n, y2n = cfg.get("roi_norm", (0.12, 0.24, 0.88, 0.42))
+            banner = bgr[int(h * y1n) : int(h * y2n), int(w * x1n) : int(w * x2n)]
+            if banner.size > 0:
+                hsv = cv2.cvtColor(banner, cv2.COLOR_BGR2HSV)
+                lo = tuple(int(v) for v in cfg.get("hsv_lower", (95, 90, 100)))
+                hi = tuple(int(v) for v in cfg.get("hsv_upper", (130, 255, 255)))
+                mask = cv2.inRange(hsv, lo, hi)
+                frac = float((mask > 0).mean())
+                if frac >= float(cfg.get("min_fraction", 0.08)):
+                    lbl = str(cfg.get("label", "reward_banner"))
+                    return True, f"{lbl}_detected(frac={frac:.2f})", ratio
 
         return False, "", ratio
 

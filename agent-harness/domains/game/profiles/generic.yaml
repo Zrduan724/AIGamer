@@ -1,0 +1,43 @@
+# Generic Zero-Prior Mobile Game Profile
+# Use `--profile generic` to evaluate pure zero-shot generalization on any unseen mobile game.
+
+game_id: "generic"
+game_name: "Generic Mobile Game (Zero-Prior)"
+package_name: ""
+domain_name: "game_live_generic"
+orientation: "portrait"
+
+joystick:
+  anchor_norm: [0.50, 0.72]
+  radius_norm: 0.14
+  avatar_center_norm: [0.50, 0.50]
+  scroll_region_norm: [0.15, 0.25, 0.85, 0.75]
+
+perception:
+  dark_overlay_ratio: 0.78
+  dark_overlay_max_luma: 56.0
+  popup_examples_hint: "reward overlays, modal dialogs, confirmation boxes, or story dialogues"
+  popup_close_hint: "the primary confirm/claim/close button ('OK', 'Confirm', 'Claim', 'X', or tap-to-continue area)"
+  popup_banner:
+    enabled: false
+
+extra_system_instructions: |
+  Zero-prior exploration mode:
+  - No game-specific map or UI transitions are preloaded. Rely directly on visual evidence from the live screenshot and cyan coordinate grid.
+  - Explore cautiously using observable labels, icons, badges, and clear floor pathways.
+
+scenes:
+  modal_popup:
+    is_modal: true
+    priority: 100
+    probe_question: "Is a modal popup, reward overlay, system dialog, or blocking story dialogue currently covering normal gameplay?"
+    description: "A modal popup or dialog box is blocking normal gameplay."
+    transitions:
+      - to: "gameplay"
+        via: "gui"
+        hint: "Dismiss or confirm the active popup via GuiController."
+
+  gameplay:
+    priority: 10
+    probe_question: "Is normal interactive gameplay (map, town, character, menu, or stage) visible with no blocking modal?"
+    description: "Active gameplay screen."

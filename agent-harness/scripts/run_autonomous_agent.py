@@ -37,6 +37,7 @@ from domains.game.domain import create_live_autonomous_game_domain
 from domains.game.env.scrcpy_driver import ScrcpyClient
 from domains.game.memory.sash_memory import SashMemoryManager
 from domains.game.memory.topology_memory import EpisodicPlaybookMemory, SemanticTopologyMemory
+from domains.game.profile import load_game_profile
 from evals.trajectory_viewer import render_trajectory_html
 from models.llm.anthropic_adapter import AnthropicMessagesAdapter
 from models.llm.openai_adapter import OpenAIModelAdapter
@@ -77,11 +78,13 @@ async def run_live_autonomous(
     *,
     serial: str,
     task: str,
+    profile_arg: str | None,
     model_override: str | None,
     max_steps: int,
     timeout_s: float,
 ) -> None:
     model_name, api_key, base_url = _resolve_system2_credentials(model_override)
+    active_profile = load_game_profile(profile_arg)
     jev = JevDecisionClient()
 
     run_dir = ROOT / "runs" / "autonomous_s2"
@@ -89,12 +92,12 @@ async def run_live_autonomous(
     session_store = SessionStore(run_dir / "memory.db")
     episodic_mem = EpisodicPlaybookMemory(session_store)
     sash_mgr = SashMemoryManager(max_upper_milestones=5, max_lower_frames=2)
-    topo_mem = SemanticTopologyMemory()
+    topo_mem = SemanticTopologyMemory(profile=active_profile)
 
     with ScrcpyClient(serial=serial, max_size=1080, max_fps=30) as scrcpy:
         print(
             f"[OK] Connected {scrcpy.device_name} ({scrcpy.screen_width}x{scrcpy.screen_height}) | "
-            f"System2={model_name} | System1={jev.model}"
+            f"Profile={active_profile.game_id} | System2={model_name} | System1={jev.model}"
         )
         await asyncio.sleep(0.35)
 
@@ -102,6 +105,7 @@ async def run_live_autonomous(
             scrcpy_client=scrcpy,
             jev_client=jev,
             blob_store=blob_store,
+            profile=active_profile,
             sash_manager=sash_mgr,
             topology_memory=topo_mem,
             include_atomic_fallbacks=True,
@@ -143,7 +147,7 @@ async def run_live_autonomous(
                 blob_root=blob_store.root_dir,
             )
 
-        session = Session(domain="game_live", task=task)
+        session = Session(domain=domain.name, task=task)
         budget = Budget(max_steps=max_steps, max_wall_seconds=timeout_s)
         cancel = CancellationToken()
 
@@ -200,8 +204,13 @@ async def run_live_autonomous(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="System Two Autonomous Mobile Game Agent (Gemini 4 Neon + Jev)")
+    parser = argparse.ArgumentParser(description="System Two Autonomous Mobile Game Agent (Pluggable GameProfile + Jev)")
     parser.add_argument("--serial", default="XPL4C19B28007420")
+    parser.add_argument(
+        "--profile",
+        default="last_asylum",
+        help="GameProfile name (e.g. last_asylum, generic) or path to a custom YAML file",
+    )
     parser.add_argument(
         "--task",
         default="帮我进入诊所收集地上的铜币，如果有弹窗或对话就处理掉，收集完后返回主城",
@@ -215,6 +224,7 @@ def main() -> None:
         run_live_autonomous(
             serial=args.serial,
             task=args.task,
+            profile_arg=args.profile,
             model_override=args.model,
             max_steps=args.max_steps,
             timeout_s=args.timeout,

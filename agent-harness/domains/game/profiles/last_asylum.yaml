@@ -1,0 +1,90 @@
+# GameProfile for Last Asylum: Plague (SLG + Clinic Simulation)
+# Swap this file (or pass `--profile generic`) to run on a different mobile game with zero code changes.
+
+game_id: "last_asylum"
+game_name: "Last Asylum: Plague (SLG + Clinic Simulation)"
+package_name: "com.phs.global"
+domain_name: "game_live"
+orientation: "portrait"
+
+joystick:
+  anchor_norm: [0.50, 0.70]
+  radius_norm: 0.14
+  avatar_center_norm: [0.50, 0.50]
+  scroll_region_norm: [0.12, 0.25, 0.55, 0.72]
+
+perception:
+  dark_overlay_ratio: 0.78
+  dark_overlay_max_luma: 56.0
+  popup_examples_hint: "reward overlays ('恭喜获得', '离线收入'), system notice dialogs ('提示'), or character story dialogues ('点击继续')"
+  popup_close_hint: "the primary claim/confirm/close button (such as '领取', '确定', 'X', or '点击屏幕继续' area)"
+  popup_banner:
+    enabled: true
+    roi_norm: [0.12, 0.24, 0.88, 0.42]
+    hsv_lower: [95, 90, 100]
+    hsv_upper: [130, 255, 255]
+    min_fraction: 0.08
+    label: "reward_banner"
+
+extra_system_instructions: |
+  Game-specific operating conventions for Last Asylum: Plague:
+  - In `clinic_indoor`, sweep along the main gray stone corridor (upper hall -> mid corridor -> lower hall) to collect visible floor coin piles along the way (1-3 piles or visible balance increase is sufficient; do NOT enter empty walled wards).
+  - Check for any emergency treasure chest, check the recruitment board (`X/N`), and finish promptly once all requested sub-goals are either completed or visually verified unavailable/`0/N`.
+  - When returning to the overworld from the clinic, tap the bottom-right '回城' icon.
+
+scenes:
+  town_overworld:
+    priority: 10
+    probe_question: "Is the screen showing the outdoor isometric town overworld map with multiple wooden buildings, trees, and the central red-roofed clinic/church?"
+    description: "Outdoor isometric town map with wooden buildings, pine trees, central red-roofed clinic/church ('教堂'), bottom-left '英雄', bottom-right '世界' or '星级'."
+    transitions:
+      - to: "clinic_indoor"
+        via: "gui"
+        hint: "Tap the white speech-bubble icon (house with medical cross) on the central red-roofed building ('教堂'), OR open the left edge shortcut arrow -> scroll down to '挂机奖励 / 诊所挂机奖励' -> tap its blue right-arrow button."
+    pitfalls:
+      - "Story dialogue portraits ('瘟疫医生', '希莉亚') at the bottom with '点击继续' block taps; dismiss them first via GuiController."
+      - "Hot-update notices ('游戏有版本更新，点击确认更新') or maintenance alerts require tapping '确定' and waiting for reload."
+
+  clinic_indoor:
+    priority: 10
+    probe_question: "Is the player character inside the indoor clinic with gray stone floor tiles, patient beds, wooden counter desk, or floor copper coins?"
+    description: "Indoor top-down clinic with gray stone floor tiles, patient beds on the left/upper rooms, wooden reception desk with green leaf slots, stacks of brown copper coins on the floor, and bottom-right '回城' button."
+    transitions:
+      - to: "town_overworld"
+        via: "gui"
+        hint: "Tap the bottom-right house icon labeled '回城' to return to the outdoor town map."
+    spatial_hints:
+      - target: "floor_and_doorway_geometry"
+        hint: "CRITICAL FLOOR RULE: Gray stone tiles = the open main north-south corridor connecting top hall to bottom hall. Brown wooden planks = walled rooms (left-side wards have doorways on their RIGHT/EAST wall; the right-side pharmacy counter room has its exit doorway at its LOWER-LEFT). NEVER target a point on the other side of a wall or wooden counter—FIRST use walk_to_point to step through the visible doorway onto the gray stone corridor, THEN walk_to_point straight along the gray stone corridor."
+      - target: "copper_coins"
+        hint: "Stacks of brown copper coins lie along the main gray stone corridor and right outside ward doorways. Use `mode='walk_to_point'` with exact (target_x_norm, target_y_norm) read from the cyan coordinate grid to walk directly over visible coin stacks."
+      - target: "antitoxin_and_floor_items"
+        hint: "Collectible items (copper coin stacks, glowing floor drops, blue diamonds) ALWAYS sit on the floor/corridor or outside ward doorways. Floating white/green bubbles directly above patient beds (`+`, mortar/bowl, syringe, leaf, thumbs-up) are PATIENT TREATMENT STATUS UI icons (handled automatically by clinic staff), NOT collectible floor items—do NOT walk into beds trying to pick them up."
+      - target: "golden_chest_npc"
+        hint: "Emergency Treasure Chest (急诊宝箱) appears as a glowing treasure chest icon / NPC with a yellow-red gift bubble in the upper clinic hall. Note: lower-level accounts or already-claimed sessions may have NO emergency chest present; after inspecting the main upper & lower hall, if none is visible, report it as unavailable/not spawned."
+      - target: "recruit_board"
+        hint: "The wooden recruitment board (招募栏) stands at the bottom-left of the lower hall past the green-leaf counter desk, displaying `X/N` (e.g., `0/15`, `20/20`). If `X > 0`, walk right up to it to trigger survivor claim; if it shows `0/N`, there are currently 0 claimable survivors—mark the step skipped and report honestly."
+    pitfalls:
+      - "Approaching a treasure NPC or recruitment board immediately pops up a full-screen dimmed '恭喜获得' overlay. NavigationController will stop and escalate; immediately call GuiController to dismiss it before continuing."
+      - "Entering the clinic often triggers an '离线收入' (Offline Income) popup with a yellow '领取' button; claim and close it first."
+      - "Do NOT mistake floating patient-bed status icons (`+`, mortar, green medicine/arrow icons over beds) for floor collectibles; only collect visible floor coin stacks or glowing ground items."
+
+  modal_popup:
+    is_modal: true
+    priority: 100
+    probe_question: "Is a modal popup, reward overlay ('恭喜获得', '离线收入'), system notice ('提示'), or character story dialogue ('点击继续') currently blocking normal gameplay?"
+    description: "A full-screen dimmed overlay ('恭喜获得'), half-screen card ('离线收入'), notice dialog ('提示'), or character dialogue ('点击继续') is covering normal gameplay."
+    transitions:
+      - to: "previous_scene"
+        via: "gui"
+        hint: "Use GuiController with action dismiss_popup / click_target on '领取', '确定', 'X', or the lower '点击屏幕继续' area."
+
+common_popups:
+  - name: "离线收入"
+    action: "Tap the yellow '领取' button at the lower center of the popup card."
+  - name: "恭喜获得"
+    action: "Tap the lower-center '点击屏幕继续' area after reward icons appear."
+  - name: "剧情对话 (点击继续)"
+    action: "Tap the bottom dialogue box or '点击继续' text; multiple dialogue lines may appear consecutively."
+  - name: "版本更新 / 系统提示"
+    action: "Tap the yellow '确定' button; if the game reloads, wait until the town or clinic screen reappears."

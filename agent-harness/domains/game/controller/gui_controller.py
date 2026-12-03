@@ -40,7 +40,11 @@ class GuiGoal:
     settle_delay_s: float = 0.65
     done_prob_threshold: float = 0.80
     min_box_confidence: float = 0.30
-    # Optional click-once mode when visual completion is hard to distinguish (e.g. '点击屏幕继续')
+    popup_examples_hint: str = "reward overlays, confirmation dialogs, notices, or story dialogues"
+    popup_close_hint: str = (
+        "the primary claim/confirm/close button (such as 'Confirm', 'Claim', 'OK', 'X', or tap-to-continue area)"
+    )
+    # Optional click-once mode when visual completion is hard to distinguish (e.g. tap-to-continue)
     complete_after_single_tap: bool = False
 
 
@@ -212,6 +216,8 @@ class GuiController(SubLoopExecutor):
             allowed_actions=self.gui_goal.allowed_actions,
             recent_actions=self._recent_actions,
             hint=self.gui_goal.hint,
+            popup_examples_hint=self.gui_goal.popup_examples_hint,
+            popup_close_hint=self.gui_goal.popup_close_hint,
         )
 
         # 1. Completion check (either high Noul probability or Choice == done when not blocked by popup)

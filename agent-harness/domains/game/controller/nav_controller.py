@@ -57,6 +57,7 @@ class NavigationGoal:
     # Gate low-confidence `escalate` during off-screen corridor search
     escalate_conf_threshold: float = 0.72
     min_fallback_move_prob: float = 0.18
+    popup_examples_hint: str = "reward overlays, confirmation dialogs, or blocking story dialogues"
 
 
 @dataclass
@@ -356,6 +357,7 @@ class NavigationController(SubLoopExecutor):
             target_description=self.nav_goal.target_description,
             motion_feedback=motion_snap.to_prompt_dict(),
             offscreen_hint=self.nav_goal.offscreen_hint,
+            popup_examples_hint=self.nav_goal.popup_examples_hint,
             include_box=True,
         )
 

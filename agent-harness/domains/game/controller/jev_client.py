@@ -102,7 +102,7 @@ class JevGuiDecision(BaseModel):
 
 DEFAULT_GUI_ACTION_CRITERIA: dict[str, str] = {
     "click_target": "The requested UI button, icon, entry, or tab is clearly visible and should be tapped now.",
-    "dismiss_popup": "A modal popup, reward overlay ('恭喜获得', '离线收入'), or dialog blocks the goal and should be dismissed/claimed first.",
+    "dismiss_popup": "A modal popup, reward overlay, confirmation dialog, or story dialogue blocks the goal and should be dismissed/claimed first.",
     "scroll_down": "A scrollable panel or list is open, and the desired item is likely further down (swipe upward to reveal lower items).",
     "scroll_up": "A scrollable panel or list is open, and the desired item is likely further up (swipe downward to reveal upper items).",
     "wait": "The screen is mid-transition, loading, or playing an animation; wait briefly.",
@@ -190,6 +190,7 @@ class JevDecisionClient:
         target_description: str,
         motion_feedback: dict[str, Any] | None = None,
         offscreen_hint: str = "",
+        popup_examples_hint: str = "reward overlays, confirmation dialogs, or blocking story dialogues",
         include_box: bool = True,
         reference_image: tuple[bytes, str] | None = None,
     ) -> JevNavDecision:
@@ -258,7 +259,7 @@ class JevDecisionClient:
             "popup_blocking": {
                 "type": "noul",
                 "instructions": (
-                    "Is a full-screen modal popup, reward screen ('恭喜获得'), or dialog box currently "
+                    f"Is a full-screen modal popup or blocking dialog ({popup_examples_hint}) currently "
                     "blocking normal character movement in `screen`?"
                 ),
             },
@@ -324,6 +325,7 @@ class JevDecisionClient:
         target_description: str,
         motion_feedback: dict[str, Any] | None = None,
         offscreen_hint: str = "",
+        popup_examples_hint: str = "reward overlays, confirmation dialogs, or blocking story dialogues",
         include_box: bool = True,
         reference_image: tuple[bytes, str] | None = None,
     ) -> JevNavDecision:
@@ -335,6 +337,7 @@ class JevDecisionClient:
             target_description=target_description,
             motion_feedback=motion_feedback,
             offscreen_hint=offscreen_hint,
+            popup_examples_hint=popup_examples_hint,
             include_box=include_box,
             reference_image=reference_image,
         )
@@ -363,6 +366,10 @@ class JevDecisionClient:
         allowed_actions: list[str] | None = None,
         recent_actions: list[str] | None = None,
         hint: str = "",
+        popup_examples_hint: str = "reward overlays, confirmation dialogs, notices, or story dialogues",
+        popup_close_hint: str = (
+            "the primary claim/confirm/close button (such as 'Confirm', 'Claim', 'OK', 'X', or tap-to-continue area)"
+        ),
         reference_image: tuple[bytes, str] | None = None,
     ) -> JevGuiDecision:
         """
@@ -426,8 +433,7 @@ class JevDecisionClient:
             "popup_blocking": {
                 "type": "noul",
                 "instructions": (
-                    "Is a modal popup, reward overlay ('恭喜获得', '离线收入'), notice dialog, or "
-                    "confirmation prompt currently covering `screen`?"
+                    f"Is a modal popup or blocking overlay ({popup_examples_hint}) currently covering `screen`?"
                 ),
             },
             "target_box": {
@@ -436,10 +442,7 @@ class JevDecisionClient:
             },
             "popup_close_box": {
                 "type": "box",
-                "instructions": (
-                    "the primary claim/confirm/close button (such as '领取', '确定', 'X', or '点击屏幕继续' area) "
-                    "on any active popup in `screen`"
-                ),
+                "instructions": f"{popup_close_hint} on any active popup in `screen`",
             },
         }
 
@@ -485,6 +488,10 @@ class JevDecisionClient:
         allowed_actions: list[str] | None = None,
         recent_actions: list[str] | None = None,
         hint: str = "",
+        popup_examples_hint: str = "reward overlays, confirmation dialogs, notices, or story dialogues",
+        popup_close_hint: str = (
+            "the primary claim/confirm/close button (such as 'Confirm', 'Claim', 'OK', 'X', or tap-to-continue area)"
+        ),
         reference_image: tuple[bytes, str] | None = None,
     ) -> JevGuiDecision:
         return await asyncio.to_thread(
@@ -497,6 +504,8 @@ class JevDecisionClient:
             allowed_actions=allowed_actions,
             recent_actions=recent_actions,
             hint=hint,
+            popup_examples_hint=popup_examples_hint,
+            popup_close_hint=popup_close_hint,
             reference_image=reference_image,
         )
 

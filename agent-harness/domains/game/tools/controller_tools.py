@@ -13,35 +13,21 @@ from domains.game.controller.nav_controller import NavigationController, Navigat
 from domains.game.controller.waypoint_controller import WaypointGoal, WaypointWalkController
 from domains.game.env.scrcpy_driver import ScrcpyClient
 from domains.game.memory.sash_memory import PlanStep, SashMemoryManager
-from domains.game.perception.motion import render_coordinate_grid_overlay
+from domains.game.perception.motion import MotionStateEstimator, render_coordinate_grid_overlay
+from domains.game.profile import GameProfile, load_game_profile
 from storage.blob_store import BlobStore
 from tools.schema import ToolContext, ToolResult, ToolSpec
 
 
-SCENE_PROBE_QUESTIONS: dict[str, str] = {
-    "town_overworld": (
-        "Is the screen showing the outdoor isometric town overworld map with multiple wooden buildings, "
-        "trees, and the central red-roofed clinic/church?"
-    ),
-    "clinic_indoor": (
-        "Is the player character inside the indoor clinic with gray stone floor tiles, patient beds, "
-        "wooden counter desk, or floor copper coins?"
-    ),
-    "modal_popup": (
-        "Is a modal popup, reward overlay ('恭喜获得', '离线收入'), system notice ('提示'), "
-        "or character story dialogue ('点击继续') currently blocking normal gameplay?"
-    ),
-}
-
-
-def _classify_scene(probs: dict[str, float]) -> str:
-    if probs.get("modal_popup", 0.0) >= 0.65:
-        return "modal_popup"
-    if probs.get("clinic_indoor", 0.0) >= 0.55 and probs.get("clinic_indoor", 0.0) >= probs.get("town_overworld", 0.0):
-        return "clinic_indoor"
-    if probs.get("town_overworld", 0.0) >= 0.55:
-        return "town_overworld"
-    return "unknown"
+def _build_motion_estimator(profile: GameProfile, *, min_displacement_px: float = 2.0, stuck_threshold: int = 3) -> MotionStateEstimator:
+    """Create a MotionStateEstimator parameterized exclusively by GameProfile."""
+    return MotionStateEstimator(
+        min_displacement_px=min_displacement_px,
+        dark_overlay_ratio=profile.perception.dark_overlay_ratio,
+        dark_overlay_max_luma=profile.perception.dark_overlay_max_luma,
+        stuck_threshold=stuck_threshold,
+        banner_config=profile.perception.popup_banner.model_dump(),
+    )
 
 
 def _capture_snapshot_to_blob(
@@ -51,6 +37,7 @@ def _capture_snapshot_to_blob(
     resize_width: int = 480,
     jpeg_quality: int = 80,
     draw_grid: bool = True,
+    avatar_center_norm: tuple[float, float] = (0.50, 0.50),
 ) -> tuple[str | None, bytes | None]:
     """
     Capture latest scrcpy frame, returning:
@@ -66,7 +53,10 @@ def _capture_snapshot_to_blob(
         return None, raw_jpg
     display_jpg = (
         render_coordinate_grid_overlay(
-            frame.bgr, resize_width=resize_width, jpeg_quality=jpeg_quality
+            frame.bgr,
+            resize_width=resize_width,
+            jpeg_quality=jpeg_quality,
+            avatar_center_norm=avatar_center_norm,
         )
         if draw_grid
         else raw_jpg
@@ -230,21 +220,29 @@ def build_observe_screen_tool(
     jev_client: JevDecisionClient,
     blob_store: BlobStore,
     sash_manager: SashMemoryManager | None = None,
+    profile: GameProfile | None = None,
 ) -> ToolSpec:
+    active_profile = profile or load_game_profile()
+    probe_questions = active_profile.scene_probe_questions()
+
     async def handle_observe(args: BaseModel, ctx: ToolContext) -> ToolResult:
         assert isinstance(args, ObserveScreenArgs)
-        ref, jpg = _capture_snapshot_to_blob(scrcpy_client, blob_store)
+        ref, jpg = _capture_snapshot_to_blob(
+            scrcpy_client,
+            blob_store,
+            avatar_center_norm=active_profile.joystick.avatar_center_norm,
+        )
         if ref is None or jpg is None:
             return ToolResult(ok=False, output="No scrcpy frame available.", error_kind="transient", error_message="no_frame")
 
         scene = "unknown"
         probs: dict[str, float] = {}
         probe_ms = 0
-        if args.probe_scene:
+        if args.probe_scene and probe_questions:
             probs, probe_ms = await jev_client.check_state(
-                image_bytes=jpg, questions=SCENE_PROBE_QUESTIONS, image_format="jpg"
+                image_bytes=jpg, questions=probe_questions, image_format="jpg"
             )
-            scene = _classify_scene(probs)
+            scene = active_profile.classify_scene(probs)
 
         if sash_manager is not None:
             ws = sash_manager.get_state(ctx.session_state)
@@ -283,7 +281,7 @@ def build_observe_screen_tool(
 
     return ToolSpec(
         name="observe_screen",
-        description="Capture the latest live game screenshot and classify the active scene (town_overworld / clinic_indoor / modal_popup).",
+        description=f"Capture the latest live game screenshot and classify the active scene ({active_profile.scene_names_summary()}).",
         args_model=ObserveScreenArgs,
         handler=handle_observe,
         risk_level="safe",
@@ -327,18 +325,28 @@ def build_gui_controller_tool(
     jev_client: JevDecisionClient,
     blob_store: BlobStore | None = None,
     sash_manager: SashMemoryManager | None = None,
+    profile: GameProfile | None = None,
 ) -> ToolSpec:
     """Expose GuiController as a standard SubLoop Tool in ToolRuntime (returns fresh terminal frame)."""
+    active_profile = profile or load_game_profile()
+    probe_questions = active_profile.scene_probe_questions()
 
     async def handle_gui_controller(args: BaseModel, ctx: ToolContext) -> ToolResult:
         assert isinstance(args, RunGuiControllerArgs)
+        scroll_region = (
+            args.scroll_region_norm
+            if args.scroll_region_norm != (0.12, 0.25, 0.55, 0.72)
+            else active_profile.joystick.scroll_region_norm
+        )
         goal = GuiGoal(
             objective=args.objective,
             target_description=args.target_description,
             completion_criteria=args.completion_criteria,
             hint=args.hint,
             allowed_actions=list(args.allowed_actions),
-            scroll_region_norm=args.scroll_region_norm,
+            scroll_region_norm=scroll_region,
+            popup_examples_hint=active_profile.perception.popup_examples_hint,
+            popup_close_hint=active_profile.perception.popup_close_hint,
             complete_after_single_tap=args.complete_after_single_tap,
         )
         ctrl = GuiController(
@@ -359,14 +367,18 @@ def build_gui_controller_tool(
         ok = sub_res.status == "success"
 
         # Capture fresh terminal screenshot + update SASH Meeting Rail
-        ref, jpg = _capture_snapshot_to_blob(scrcpy_client, blob_store)
+        ref, jpg = _capture_snapshot_to_blob(
+            scrcpy_client,
+            blob_store,
+            avatar_center_norm=active_profile.joystick.avatar_center_norm,
+        )
         scene = "unknown"
-        if jpg is not None and blob_store is not None:
+        if jpg is not None and blob_store is not None and probe_questions:
             try:
                 probs, _ = await jev_client.check_state(
-                    image_bytes=jpg, questions=SCENE_PROBE_QUESTIONS, image_format="jpg"
+                    image_bytes=jpg, questions=probe_questions, image_format="jpg"
                 )
-                scene = _classify_scene(probs)
+                scene = active_profile.classify_scene(probs)
             except Exception:
                 pass
 
@@ -443,8 +455,11 @@ def build_navigation_controller_tool(
     jev_client: JevDecisionClient,
     blob_store: BlobStore | None = None,
     sash_manager: SashMemoryManager | None = None,
+    profile: GameProfile | None = None,
 ) -> ToolSpec:
-    """Expose continuous-joystick NavigationController as a standard SubLoop Tool in ToolRuntime."""
+    """Expose continuous-joystick NavigationController / WaypointWalkController as a standard SubLoop Tool."""
+    active_profile = profile or load_game_profile()
+    probe_questions = active_profile.scene_probe_questions()
 
     async def handle_nav_controller(args: BaseModel, ctx: ToolContext) -> ToolResult:
         assert isinstance(args, RunNavigationControllerArgs)
@@ -463,8 +478,18 @@ def build_navigation_controller_tool(
                 reason=args.goal,
                 avatar_x_norm=args.avatar_x_norm,
                 avatar_y_norm=args.avatar_y_norm,
+                anchor_norm=active_profile.joystick.anchor_norm,
+                radius_norm=active_profile.joystick.radius_norm,
             )
-            wp_ctrl = WaypointWalkController(scrcpy_client=scrcpy_client, waypoint=wp)
+            wp_ctrl = WaypointWalkController(
+                scrcpy_client=scrcpy_client,
+                waypoint=wp,
+                motion_estimator=_build_motion_estimator(
+                    active_profile,
+                    min_displacement_px=1.6,
+                    stuck_threshold=wp.stuck_ticks_limit,
+                ),
+            )
             wp_ctrl.start_motion()
             try:
                 sub_res = await run_subloop(
@@ -490,13 +515,21 @@ def build_navigation_controller_tool(
                 goal=args.goal,
                 target_description=args.target_description or args.goal,
                 offscreen_hint=args.offscreen_hint,
+                anchor_norm=active_profile.joystick.anchor_norm,
+                radius_norm=active_profile.joystick.radius_norm,
                 arrival_distance_norm=args.arrival_distance_norm,
                 reached_prob_threshold=args.reached_prob_threshold,
+                popup_examples_hint=active_profile.perception.popup_examples_hint,
             )
             ctrl = NavigationController(
                 scrcpy_client=scrcpy_client,
                 jev_client=jev_client,
                 nav_goal=nav_goal,
+                motion_estimator=_build_motion_estimator(
+                    active_profile,
+                    min_displacement_px=2.0,
+                    stuck_threshold=2,
+                ),
             )
             ctrl.start_background_guard()
             try:
@@ -516,14 +549,18 @@ def build_navigation_controller_tool(
             telemetry_rows = [t.__dict__ for t in ctrl.telemetry]
 
         ok = sub_res.status == "success"
-        ref, jpg = _capture_snapshot_to_blob(scrcpy_client, blob_store)
+        ref, jpg = _capture_snapshot_to_blob(
+            scrcpy_client,
+            blob_store,
+            avatar_center_norm=active_profile.joystick.avatar_center_norm,
+        )
         scene = "unknown"
-        if jpg is not None and blob_store is not None:
+        if jpg is not None and blob_store is not None and probe_questions:
             try:
                 probs, _ = await jev_client.check_state(
-                    image_bytes=jpg, questions=SCENE_PROBE_QUESTIONS, image_format="jpg"
+                    image_bytes=jpg, questions=probe_questions, image_format="jpg"
                 )
-                scene = _classify_scene(probs)
+                scene = active_profile.classify_scene(probs)
             except Exception:
                 pass
 
