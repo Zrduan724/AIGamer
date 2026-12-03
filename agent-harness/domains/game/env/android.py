@@ -52,7 +52,12 @@ class GameEnvironment(ABC):
 
 
 class AndroidEnv(GameEnvironment):
-    """Real Android emulator / device driver using ADB for actions and FrameCaptureBackend for frames."""
+    """
+    Real Android emulator / device driver.
+
+    Uses ScrcpyClient when provided (low-latency <15ms video capture + persistent single-pointer
+    touch / virtual joystick injection), with automatic fallback to ADB commands.
+    """
 
     def __init__(
         self,
@@ -60,14 +65,35 @@ class AndroidEnv(GameEnvironment):
         adb_path: str = "adb",
         serial: str | None = None,
         capture_backend: FrameCaptureBackend | None = None,
+        scrcpy_client: Any | None = None,
         settle_delay_s: float = 0.25,
     ) -> None:
         self.adb_path = adb_path
         self.serial = serial
-        self.capture_backend = capture_backend or AdbScreencapBackend(
-            adb_path=adb_path, serial=serial
-        )
+        self.scrcpy_client = scrcpy_client
+        if capture_backend is not None:
+            self.capture_backend = capture_backend
+        elif scrcpy_client is not None:
+            from domains.game.env.scrcpy_driver import LiveScrcpyCaptureBackend
+
+            self.capture_backend = LiveScrcpyCaptureBackend(scrcpy_client)
+        else:
+            self.capture_backend = AdbScreencapBackend(adb_path=adb_path, serial=serial)
         self.settle_delay_s = settle_delay_s
+        self._joystick: Any | None = None
+
+    @property
+    def joystick(self) -> Any:
+        """Lazy JoystickDriver bound to the active ScrcpyClient."""
+        if self._joystick is None:
+            if self.scrcpy_client is None:
+                raise RuntimeError(
+                    "Continuous virtual joystick requires an attached ScrcpyClient on AndroidEnv."
+                )
+            from domains.game.env.scrcpy_driver import JoystickDriver
+
+            self._joystick = JoystickDriver(self.scrcpy_client)
+        return self._joystick
 
     async def _run_adb(self, *args: str) -> tuple[int, str, str]:
         cmd = [self.adb_path]
@@ -87,6 +113,16 @@ class AndroidEnv(GameEnvironment):
 
     async def click(self, x: int, y: int) -> ActionExecutionResult:
         t0 = time.monotonic()
+        if self.scrcpy_client is not None:
+            await asyncio.to_thread(self.scrcpy_client.tap, x, y)
+            if self.settle_delay_s > 0:
+                await asyncio.sleep(self.settle_delay_s)
+            return ActionExecutionResult(
+                ok=True,
+                action=f"click({x},{y})",
+                exec_ms=max(1, int((time.monotonic() - t0) * 1000)),
+                detail=f"Tapped ({x}, {y}) via scrcpy",
+            )
         rc, _, err = await self._run_adb("shell", "input", "tap", str(x), str(y))
         if rc == 0 and self.settle_delay_s > 0:
             await asyncio.sleep(self.settle_delay_s)
@@ -101,6 +137,18 @@ class AndroidEnv(GameEnvironment):
         self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300
     ) -> ActionExecutionResult:
         t0 = time.monotonic()
+        if self.scrcpy_client is not None:
+            await asyncio.to_thread(
+                self.scrcpy_client.swipe, x1, y1, x2, y2, duration_ms=duration_ms
+            )
+            if self.settle_delay_s > 0:
+                await asyncio.sleep(self.settle_delay_s)
+            return ActionExecutionResult(
+                ok=True,
+                action=f"swipe({x1},{y1}->{x2},{y2})",
+                exec_ms=max(1, int((time.monotonic() - t0) * 1000)),
+                detail=f"Swiped ({x1},{y1})->({x2},{y2}) via scrcpy",
+            )
         rc, _, err = await self._run_adb(
             "shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms)
         )
@@ -122,6 +170,13 @@ class AndroidEnv(GameEnvironment):
             exec_ms=max(1, int((time.monotonic() - t0) * 1000)),
             detail=f"Waited {seconds}s",
         )
+
+    def close(self) -> None:
+        if self._joystick is not None:
+            self._joystick.shutdown()
+            self._joystick = None
+        if self.scrcpy_client is not None:
+            self.scrcpy_client.stop()
 
 
 @dataclass

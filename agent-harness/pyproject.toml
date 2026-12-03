@@ -19,6 +19,12 @@ llm = [
     "openai>=1.40",
     "anthropic>=0.34",
 ]
+device = [
+    "adbutils>=2.8",
+    "av>=14.0",
+    "opencv-python-headless>=4.10",
+    "numpy>=1.26",
+]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
