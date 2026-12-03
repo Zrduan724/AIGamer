@@ -62,6 +62,28 @@ def test_joystick_persistent_pointer_and_ttl_watchdog() -> None:
     assert actions.count(AMOTION_EVENT_ACTION_UP) == 1
 
 
+def test_joystick_bounded_action_chunk_parks_at_neutral_without_lifting() -> None:
+    fake = _FakeScrcpyClient()
+    joy = JoystickDriver(fake, motor_hz=50.0, safety_idle_release_ms=1200)
+    joy.start()
+    try:
+        joy.set_action_chunk(90.0, strength=0.7, hold_ms=100, safety_ttl_ms=1000)
+        assert joy.wait_chunk_done(timeout_s=0.6) is True
+        # After bounded chunk finishes, finger stays DOWN at neutral center (no UP sent yet!)
+        assert joy.is_active is True
+        assert joy.is_neutral_holding is True
+        assert joy.neutral_brakes == 1
+        assert [e[0] for e in fake.events].count(AMOTION_EVENT_ACTION_UP) == 0
+        # Next chunk resumes immediately without sending a second DOWN
+        joy.set_action_chunk(180.0, strength=0.5, hold_ms=80, safety_ttl_ms=1000)
+        assert joy.wait_chunk_done(timeout_s=0.6) is True
+        assert joy.neutral_brakes == 2
+        assert [e[0] for e in fake.events].count(AMOTION_EVENT_ACTION_DOWN) == 1
+    finally:
+        joy.shutdown()
+    assert [e[0] for e in fake.events].count(AMOTION_EVENT_ACTION_UP) == 1
+
+
 def test_motion_estimator_detects_translation_stuck_and_popup() -> None:
     rng = np.random.default_rng(42)
     # Build textured synthetic playfield (900x1600 BGR)

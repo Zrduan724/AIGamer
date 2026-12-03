@@ -41,6 +41,7 @@ class AnthropicMessagesAdapter(ModelAdapter):
         base_url: str | None = None,
         blob_root: Path | None = None,
         max_tokens: int = 1024,
+        thinking_budget_tokens: int | None = 192,
         timeout_s: float = 60.0,
     ) -> None:
         self.name = _normalize_model_slug(model)
@@ -59,6 +60,7 @@ class AnthropicMessagesAdapter(ModelAdapter):
         self._endpoint = raw_base if raw_base.endswith("/v1/messages") else f"{raw_base}/v1/messages"
         self._blob_root = blob_root
         self._max_tokens = max_tokens
+        self._thinking_budget_tokens = thinking_budget_tokens
         self._timeout_s = timeout_s
 
     def _resolve_image_block(self, ref: str, mime_type: str) -> dict[str, Any]:
@@ -175,6 +177,9 @@ class AnthropicMessagesAdapter(ModelAdapter):
                             },
                         }
                     )
+            # Mark SASH Upper Sash milestone block with ephemeral cache breakpoint
+            if u_blocks and msg.metadata.get("sash") == "upper":
+                u_blocks[-1]["cache_control"] = {"type": "ephemeral"}
             _append_msg("user", u_blocks)
 
         payload: dict[str, Any] = {
@@ -182,10 +187,15 @@ class AnthropicMessagesAdapter(ModelAdapter):
             "max_tokens": self._max_tokens,
             "messages": conv,
         }
+        if self._thinking_budget_tokens is not None and self._thinking_budget_tokens > 0:
+            payload["thinking"] = {
+                "type": "enabled",
+                "budget_tokens": self._thinking_budget_tokens,
+            }
         if system_blocks:
             payload["system"] = system_blocks
         if tools:
-            payload["tools"] = [
+            tool_defs = [
                 {
                     "name": t["name"],
                     "description": t.get("description", ""),
@@ -193,6 +203,9 @@ class AnthropicMessagesAdapter(ModelAdapter):
                 }
                 for t in tools
             ]
+            if tool_defs:
+                tool_defs[-1]["cache_control"] = {"type": "ephemeral"}
+            payload["tools"] = tool_defs
         return payload
 
     def _post_sync(self, payload: dict[str, Any]) -> dict[str, Any]:

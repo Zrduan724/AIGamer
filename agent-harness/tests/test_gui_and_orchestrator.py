@@ -11,6 +11,7 @@ from core.subloop import run_subloop
 from domains.game.controller.gui_controller import GuiController, GuiGoal
 from domains.game.controller.jev_client import JevBox, JevGuiDecision, JevNavDecision
 from domains.game.env.scrcpy_driver import ScrcpyFrame
+from domains.game.tools.controller_tools import RunGuiControllerArgs
 from domains.game.workflows.orchestrator import GameTaskOrchestrator, TaskStage
 
 
@@ -242,3 +243,15 @@ def test_orchestrator_recovers_popup_during_nav_then_finishes_gui_stage() -> Non
     assert report.stages[1].ok is True
     assert len(scrcpy.taps) == 2
     assert any(ev.type == "orchestrator.popup_recovery" for ev in orch.tracer.events)
+
+
+def test_gui_args_normalizes_action_aliases() -> None:
+    # Regression guard for LLM passing ["tap", "wait"] instead of ["click_target", "wait"]
+    args = RunGuiControllerArgs(
+        objective="Tap clinic bubble",
+        target_description="white house bubble",
+        completion_criteria="Clinic visible",
+        allowed_actions=["tap", "wait"],  # type: ignore[list-item]
+    )
+    assert "click_target" in args.allowed_actions
+    assert "wait" in args.allowed_actions

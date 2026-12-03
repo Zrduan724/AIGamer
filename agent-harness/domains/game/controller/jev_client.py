@@ -73,6 +73,8 @@ class JevNavDecision(BaseModel):
     direction: str
     direction_confidence: float = 0.0
     direction_probabilities: dict[str, float] = Field(default_factory=dict)
+    step_pace: str = "cautious"  # cruise | cautious | nudge
+    step_pace_confidence: float = 0.0
     target_visible_prob: float = 0.0
     reached_target_prob: float = 0.0
     popup_blocking_prob: float = 0.0
@@ -106,6 +108,13 @@ DEFAULT_GUI_ACTION_CRITERIA: dict[str, str] = {
     "wait": "The screen is mid-transition, loading, or playing an animation; wait briefly.",
     "done": "The goal completion condition is already satisfied on screen.",
     "escalate": "Unexpected state or error that cannot be resolved with the available UI actions.",
+}
+
+
+DEFAULT_STEP_PACE_CRITERIA: dict[str, str] = {
+    "cruise": "Wide open floor ahead along the chosen arrow with no nearby walls, doorways, or tables blocking the path, and the target is still far away.",
+    "cautious": "Moderate clearance or passing near furniture, doorways, room corners, or mid-range target; take a short controlled step.",
+    "nudge": "Very close to the target, squeezing through a narrow doorway, or right beside a wall/obstacle; make a tiny precise micro-adjustment.",
 }
 
 
@@ -227,6 +236,14 @@ class JevDecisionClient:
                 "instructions": dir_instructions,
                 "criteria": DEFAULT_DIRECTION_CRITERIA,
             },
+            "step_pace": {
+                "type": "choice",
+                "instructions": (
+                    "Based on clearance along the chosen movement path and distance to the target in `screen`, "
+                    "choose how long/fast the next bounded movement chunk should be."
+                ),
+                "criteria": DEFAULT_STEP_PACE_CRITERIA,
+            },
             "target_visible": {
                 "type": "noul",
                 "instructions": f"Is {target_description} clearly visible in `screen`?",
@@ -264,6 +281,7 @@ class JevDecisionClient:
         answers = raw.get("answers", {})
 
         dir_ans = answers.get("direction", {})
+        pace_ans = answers.get("step_pace", {})
         vis_ans = answers.get("target_visible", {})
         reach_ans = answers.get("reached_target", {})
         pop_ans = answers.get("popup_blocking", {})
@@ -286,6 +304,8 @@ class JevDecisionClient:
             direction_probabilities={
                 str(k): float(v) for k, v in (dir_ans.get("probabilities") or {}).items()
             },
+            step_pace=str(pace_ans.get("choice", "cautious")),
+            step_pace_confidence=float(pace_ans.get("confidence", 0.0)),
             target_visible_prob=float(vis_ans.get("noul", 0.0)),
             reached_target_prob=float(reach_ans.get("noul", 0.0)),
             popup_blocking_prob=float(pop_ans.get("noul", 0.0)),

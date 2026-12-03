@@ -4,7 +4,7 @@ import asyncio
 import time
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from core.subloop import run_subloop
 from domains.game.controller.gui_controller import GuiController, GuiGoal, encode_frame_jpeg
@@ -90,6 +90,27 @@ class AtomicWaitArgs(BaseModel):
     reason: str = Field(default="wait for transition or loading")
 
 
+VALID_GUI_ACTIONS = {
+    "click_target",
+    "dismiss_popup",
+    "scroll_down",
+    "scroll_up",
+    "wait",
+    "done",
+    "escalate",
+}
+
+GUI_ACTION_ALIASES = {
+    "tap": "click_target",
+    "click": "click_target",
+    "press": "click_target",
+    "close_popup": "dismiss_popup",
+    "dismiss": "dismiss_popup",
+    "swipe_up": "scroll_down",
+    "swipe_down": "scroll_up",
+}
+
+
 class RunGuiControllerArgs(BaseModel):
     """System Two -> System One discrete touch GUI control request."""
 
@@ -97,7 +118,9 @@ class RunGuiControllerArgs(BaseModel):
     target_description: str = Field(description="Visual description of the UI element to locate and tap")
     completion_criteria: str = Field(description="Clear visual condition proving the UI step is finished")
     hint: str = Field(default="", description="Optional UI navigation hint")
-    allowed_actions: list[str] = Field(
+    allowed_actions: list[
+        Literal["click_target", "dismiss_popup", "scroll_down", "scroll_up", "wait", "done", "escalate"]
+    ] = Field(
         default_factory=lambda: [
             "click_target",
             "dismiss_popup",
@@ -106,12 +129,34 @@ class RunGuiControllerArgs(BaseModel):
             "wait",
             "done",
             "escalate",
-        ]
+        ],
+        description=(
+            "Allowed discrete GUI actions. Valid values ONLY: "
+            "click_target, dismiss_popup, scroll_down, scroll_up, wait, done, escalate."
+        ),
     )
     scroll_region_norm: tuple[float, float, float, float] = (0.12, 0.25, 0.55, 0.72)
     max_steps: int = Field(default=6, ge=1, le=20)
     timeout_seconds: float = Field(default=22.0, gt=0.0, le=120.0)
     complete_after_single_tap: bool = False
+
+    @field_validator("allowed_actions", mode="before")
+    @classmethod
+    def _normalize_allowed_actions(cls, value: Any) -> Any:
+        if not isinstance(value, list):
+            return value
+        normalized: list[str] = []
+        for item in value:
+            raw = str(item).strip().lower()
+            mapped = GUI_ACTION_ALIASES.get(raw, raw)
+            if mapped in VALID_GUI_ACTIONS and mapped not in normalized:
+                normalized.append(mapped)
+        # Always preserve at least click_target + done + escalate if list became degenerate
+        if not normalized or normalized == ["wait"]:
+            for fallback in ("click_target", "dismiss_popup", "done", "escalate"):
+                if fallback not in normalized:
+                    normalized.append(fallback)
+        return normalized
 
 
 class RunNavigationControllerArgs(BaseModel):

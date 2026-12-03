@@ -34,6 +34,7 @@ Core operating rules:
 - Never click recharge, real-money purchase, or rare-currency spending buttons unless explicitly requested by the user.
 - If `[ANTI-LOOP GUARDRAIL]` warns of unchanged screens, change your strategy instead of repeating the same tool call.
 - Avoid over-optimizing open-ended collection steps: once you have visibly collected 1-2 target piles/rewards (e.g., copper coins balance increased or target pile vanished), mark that checklist step completed and move directly to the next milestone (such as tapping '回城').
+- Never spend an extra turn solely to call `update_plan` after all user goals are already visually confirmed complete—reply directly with your final summary immediately.
 - Keep tool-call reasoning brief and decisive so each turn completes quickly.
 - Only finish and reply to the user once the latest screenshot visually confirms all requested goals are complete.
 """
