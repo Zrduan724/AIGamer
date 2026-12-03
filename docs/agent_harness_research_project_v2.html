@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Harness Research Project v0.2 — 从游戏 Agent 到通用 Agent</title>
+<style>
+:root{--bg:#f5f7fa;--paper:#fff;--ink:#172334;--muted:#627185;--line:#dfe5ec;--blue:#245b91;--bluebg:#eaf2fc;--purple:#715198;--purplebg:#f1ecf8;--green:#276b50;--greenbg:#e7f3ed;--amber:#8c631f;--amberbg:#fff5df;--mono:Consolas,'SFMono-Regular',monospace}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.85 -apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei','PingFang SC',sans-serif}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+.layout{max-width:1250px;margin:auto;display:grid;grid-template-columns:236px minmax(0,1fr);gap:38px;padding:36px 28px 70px}
+aside{position:sticky;top:32px;align-self:start;padding:6px 0 12px;border-right:1px solid var(--line)}
+aside .brand{font-size:11px;font-weight:800;letter-spacing:2px;color:var(--blue);margin:0 16px 16px}
+aside nav a{display:block;padding:6px 16px;font-size:13px;color:var(--muted);border-left:2px solid transparent}
+aside nav a:hover,aside nav a.active{border-color:var(--blue);color:var(--blue);background:var(--bluebg);text-decoration:none}
+main{min-width:0}
+header{padding:38px 38px 32px;background:var(--paper);border:1px solid var(--line);border-radius:16px;margin-bottom:24px}
+.eyebrow{font-size:11px;letter-spacing:2px;font-weight:800;color:var(--blue);text-transform:uppercase}
+h1{font-size:clamp(28px,4vw,43px);line-height:1.2;letter-spacing:-1px;margin:14px 0 12px}
+h1 span{display:block;color:var(--blue);font-size:.61em;letter-spacing:0;margin-top:9px}
+.lede{font-size:17px;color:var(--muted);margin:16px 0 0;max-width:760px}
+.meta{margin-top:24px;padding-top:15px;border-top:1px solid var(--line);font-size:12px;color:var(--muted);display:flex;gap:18px;flex-wrap:wrap;align-items:center}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:var(--bluebg);color:var(--blue)}
+.badge.green{background:var(--greenbg);color:var(--green)}
+.badge.amber{background:var(--amberbg);color:var(--amber)}
+section{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:28px 34px;margin:0 0 18px}
+h2{font-size:23px;line-height:1.35;letter-spacing:-.3px;margin:0 0 18px}
+h2 .num{font:700 13px var(--mono);color:var(--blue);margin-right:12px;vertical-align:3px}
+h3{font-size:17px;margin:24px 0 9px}
+p{margin:10px 0 14px}
+strong{font-weight:700}
+ul,ol{padding-left:22px;margin:9px 0 16px}
+li{margin:4px 0}
+.callout{border-left:3px solid var(--blue);padding:12px 17px;background:#f6f9fd;margin:20px 0;color:#294663}
+.callout.amber{border-left-color:var(--amber);background:var(--amberbg);color:#5c4012}
+.callout.green{border-left-color:var(--green);background:var(--greenbg);color:#1f523e}
+.muted,figcaption{color:var(--muted);font-size:12px}
+figure{margin:20px 0}
+figcaption{text-align:center;margin-top:8px}
+.diagram{border:1px solid var(--line);border-radius:12px;background:#fafbfd;padding:20px;display:grid;gap:9px}
+.node{text-align:center;border-radius:9px;padding:13px 16px;border:1px solid var(--line);background:#fff;line-height:1.55}
+.node b{display:block;font-size:15px}
+.node small{display:block;color:var(--muted);font-size:12px;margin-top:5px}
+.node.purple{background:var(--purplebg);color:var(--purple);border-color:#ddd0ec}
+.node.blue{background:var(--bluebg);color:var(--blue);border-color:#c9dcef}
+.node.green{background:var(--greenbg);color:var(--green);border-color:#c8e2d3}
+.node.amber{background:var(--amberbg);color:var(--amber);border-color:#efdfbb}
+.arrow{text-align:center;color:#8392a4;font-size:19px;line-height:1.25}
+.arrow span{font-size:12px;vertical-align:3px;margin-left:8px}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.cols3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.tile{border:1px solid var(--line);padding:15px;border-radius:10px;background:#fff}
+.tile h3{margin:0 0 7px;font-size:15px}
+.tile p{margin:5px 0;font-size:13px;color:var(--muted)}
+.table-wrap{overflow-x:auto;margin:14px 0}
+table{border-collapse:collapse;width:100%;font-size:13.5px;line-height:1.65}
+th{text-align:left;background:#f1f5f9;color:#40536b;font-weight:700}
+td,th{padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}
+td:first-child{font-weight:600}
+pre{margin:0;overflow:auto;padding:18px 20px;background:#162335;color:#dce7f2;font:12.5px/1.75 var(--mono);border-radius:0 0 10px 10px;tab-size:4}
+code{font-family:var(--mono);font-size:.91em}
+p code,td code,li code,.callout code{color:var(--blue);background:#edf3f9;padding:2px 5px;border-radius:4px}
+.codehead{display:flex;justify-content:space-between;align-items:center;background:#26364b;color:#e5edf7;border-radius:10px 10px 0 0;padding:8px 14px;font:12px var(--mono);margin-top:16px}
+.codehead button{border:1px solid #72839a;border-radius:5px;background:transparent;color:#e5edf7;padding:4px 9px;cursor:pointer;font:12px inherit}
+.codehead button:hover{background:rgba(255,255,255,.08)}
+.steps{display:grid;gap:0}
+.step{display:grid;grid-template-columns:42px 1fr;gap:15px;padding:15px 0;border-bottom:1px solid var(--line)}
+.step:last-child{border:0}
+.stepnum{display:grid;place-items:center;width:38px;height:38px;border-radius:9px;background:var(--bluebg);color:var(--blue);font:700 14px var(--mono)}
+.step h3{margin:0 0 3px}
+.step p{margin:4px 0}
+.accept{color:var(--green);font-size:13px;font-weight:600;margin-top:4px}
+.deliverable{color:var(--blue);font-size:12.5px;margin-top:4px}
+.inner{border:1px solid var(--line);border-radius:10px;padding:13px;display:grid;gap:8px;background:#fff}
+.inlineflow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:center}
+.inlineflow span{padding:6px 10px;background:#fff;border:1px solid var(--line);border-radius:6px;font-size:13px}
+.inlineflow i{font-style:normal;color:var(--muted)}
+.summary{border-top:1px solid var(--line);padding-top:14px}
+.print{float:right;border:1px solid var(--line);background:#fff;border-radius:6px;color:var(--muted);padding:6px 10px;font-size:12px;cursor:pointer}
+.print:hover{color:var(--blue);border-color:var(--blue)}
+.changelog{background:#f8fafd;border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin-top:16px}
+.changelog h3{margin:0 0 8px;font-size:14px;color:var(--blue)}
+.changelog ul{margin:0;padding-left:18px;font-size:13px;color:var(--ink)}
+footer{font-size:12px;color:var(--muted);padding:14px 5px}
+@media(max-width:850px){.layout{display:block;padding:16px}aside{position:static;border-right:0;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:16px}aside nav{display:flex;flex-wrap:wrap;gap:2px}aside nav a{padding:3px 8px;border:0;font-size:12px}aside .brand{margin:0 8px 6px}header,section{padding:23px 20px}.cols3{grid-template-columns:1fr 1fr}}
+@media(max-width:460px){.cols,.cols3{grid-template-columns:1fr}.diagram{padding:12px}h2{font-size:20px}}
+@media print{body{background:#fff;font-size:11pt}.layout{display:block;padding:0;max-width:none}aside,.print,.codehead button{display:none}header,section{border:0;border-radius:0;padding:15px 0;margin:0;box-shadow:none}h2,h3{break-after:avoid}figure,.tile,pre,table{break-inside:avoid}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}a{color:inherit}}
+</style>
+</head>
+<body>
+<div class="layout">
+<aside>
+  <div class="brand">AGENT HARNESS / RESEARCH</div>
+  <nav>
+    <a href="#s1">01　实验场：游戏与通用 Agent</a>
+    <a href="#s2">02　整体架构</a>
+    <a href="#s3">03　微内核与领域边界</a>
+    <a href="#s4">04　八大核心模块与工程机制</a>
+    <a href="#s5">05　Agent Loop、定位与嵌套委托</a>
+    <a href="#s6">06　Event Trace 与轻量回放</a>
+    <a href="#s7">07　项目目录与链路选型</a>
+    <a href="#s8">08　分阶段开发路线</a>
+    <a href="#s9">09　对照研究清单</a>
+    <a href="#s10">10　克制演进与起步建议</a>
+  </nav>
+</aside>
+
+<main>
+<header>
+  <button class="print" type="button" onclick="window.print()">打印 / 保存 PDF</button>
+  <div class="eyebrow">Architecture &amp; Learning Roadmap · Revised</div>
+  <h1>Agent Harness Research Project<span>从零构建专用游戏 Agent，走向通用 Agent</span></h1>
+  <p class="lede">自主构建轻量、优雅、可控的 Agent Harness，以挂机手游为第一个实验环境，以 Dynamic Visual Controller 为首个差异化核心能力。</p>
+  <div class="meta">
+    <span class="badge">技术设计方案 v0.2</span>
+    <span>2026-12-01</span>
+    <span>10 个章节</span>
+    <span class="badge green">已补齐多模态落地与解耦细节</span>
+  </div>
+</header>
+
+<section>
+  <p>本项目确立双重目标：在边界明确的挂机手游场景中打造一个优雅可用的垂类 Agent，同时通过亲手设计和实现运行时内核，系统掌握 <strong>Agent Harness</strong> 的核心工程规律，为未来构建通用 Agent 沉淀可复用的架构资产。</p>
+  <div class="callout"><strong>核心原则：亲手设计 Agent 的运行机制，成熟的基础设施（模型 SDK、ADB/截帧工具、Pydantic、SQLite、图像处理库）直接复用。</strong></div>
+  <div class="changelog">
+    <h3>v0.2 方案修订要点</h3>
+    <ul>
+      <li><strong>解耦内核与领域层</strong>：将 <code>VisualController</code>、<code>DecisionModel</code> 与 <code>AndroidEnv</code> 归入 <code>domains/game/</code>，内核保留领域无关的 <code>SubLoop</code> 子循环委托协议，由 <code>Tool Runtime</code> 统一承接外部交互。</li>
+      <li><strong>显式化视觉感知层</strong>：补齐 <code>Observation &amp; Grounding</code> 管道与分层终止验证（<code>verify_completion</code>），明确动作意图与屏幕坐标定位的解耦方式。</li>
+      <li><strong>前移关键基础设施</strong>：在 Phase 1–2 即纳入嵌套 Span Trace、截图外置存储、极简视觉上下文滑窗、Prompt 缓存友好布局与静态 HTML 回放器。</li>
+      <li><strong>补齐生产级工程机制</strong>：显式纳入预算与级联取消（<code>CancellationToken</code>）、工具三类错误语义、高危操作权限护栏，以及低延迟截帧链路评估。</li>
+    </ul>
+  </div>
+</section>
+
+<section id="s1">
+  <h2><span class="num">01</span>把游戏 Agent 作为通用 Agent Harness 的实验场</h2>
+  <p>挂机手游具备通用 Agent 面临的绝大多数核心挑战，同时拥有可控的环境、有限的原子动作、可重复的任务和直观的结果反馈，是研究 Agent Harness 的理想实验场。</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>通用 Agent 面临的问题</th><th>游戏 Agent 中的对应问题</th></tr></thead>
+      <tbody>
+        <tr><td>Environment</td><td>Android 游戏客户端（模拟器 / 真机）</td></tr>
+        <tr><td>Observation &amp; Grounding</td><td>高速游戏截帧、画面元信息与可交互目标坐标定位</td></tr>
+        <tr><td>Action Space</td><td>点击、滑动、长按、等待等原子操作</td></tr>
+        <tr><td>Planning</td><td>日常任务拆解、养成与资源分配决策</td></tr>
+        <tr><td>Tool Use</td><td>调用游戏操作工具与视觉控制器工具</td></tr>
+        <tr><td>Context Management</td><td>管理高频多模态截图、操作历史与 Prompt Prefix 稳定性</td></tr>
+        <tr><td>Memory</td><td>记住游戏界面拓扑、玩法规则、历史经验与已验证控制器规格</td></tr>
+        <tr><td>Delegation</td><td>将局部高频闭环任务委托给 System One 子循环</td></tr>
+        <tr><td>Safety &amp; Guardrails</td><td>拦截充值、消耗稀有货币、分解装备等高危操作</td></tr>
+        <tr><td>Error Recovery</td><td>处理意外弹窗、网络加载、界面卡死与工具瞬态超时</td></tr>
+        <tr><td>Evaluation</td><td>任务成功率、墙钟耗时、单步延迟拆解与真实调用费用</td></tr>
+        <tr><td>Learning</td><td>依据轨迹评测结果迭代 Prompt、Rubrics 与控制器规格</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="s2">
+  <h2><span class="num">02</span>整体架构</h2>
+  <p>第一版保持结构克制，建立清晰的单向依赖边界：<strong>Agent Core 仅面向抽象的模型接口与工具运行时</strong>，游戏环境、视觉定位与 System One 视觉控制器均作为领域能力通过工具契约接入。</p>
+  <figure>
+    <div class="diagram">
+      <div class="node"><b>User / Task</b><small>用户指令、游戏任务目标、运行预算与取消句柄</small></div>
+      <div class="arrow">↓</div>
+      <div class="inner" style="background:#f9fbfe">
+        <h3 style="text-align:center;margin:0;color:var(--purple)">Agent Core（领域无关微内核）</h3>
+        <div class="node purple"><b>Agent Loop · System Two</b><small>观察、规划、工具调用、预算守卫、级联取消、异常恢复</small></div>
+        <div class="cols3">
+          <div class="node"><b>Context Engine</b><small>事件投影 · 视觉滑窗 · 缓存前缀</small></div>
+          <div class="node"><b>Session &amp; State</b><small>任务状态 · 断点恢复</small></div>
+          <div class="node"><b>Memory Interface</b><small>跨任务经验 · 知识检索</small></div>
+        </div>
+        <div class="arrow">↓<span>统一工具调用协议</span></div>
+        <div class="inner">
+          <b style="text-align:center">Tool Runtime（参数校验 · 权限护栏 · 错误分类 · 超时与取消）</b>
+          <div class="cols">
+            <div class="node"><b>Atomic Tools</b><small>Click · Swipe · Wait · Read/Write</small></div>
+            <div class="node blue"><b>Delegated SubLoop Tool</b><small>通用子循环契约（承载 Visual Controller）</small></div>
+          </div>
+        </div>
+        <div class="node amber"><b>Event &amp; Trace Stream</b><small>带 trace_id / span_id / parent_span_id 的结构化事件 · 截图外置 Blob 引用</small></div>
+      </div>
+      <div class="arrow">↓<span>依赖注入到领域工具与控制器</span></div>
+      <div class="inner" style="background:#f4faf6">
+        <b style="text-align:center;color:var(--green)">Game Domain Runtime（游戏领域扩展）</b>
+        <div class="cols3">
+          <div class="node green"><b>Perception &amp; Grounding</b><small>高速截帧 · OCR / 模板 / 视觉定位</small></div>
+          <div class="node blue"><b>Dynamic Visual Controller</b><small>System One 闭环 · 分层终止验证</small></div>
+          <div class="node"><b>Android Env Adapter</b><small>scrcpy / minicap + ADB 动作执行</small></div>
+        </div>
+      </div>
+    </div>
+    <figcaption>Core 通过 Tool Runtime 与外部世界交互，Environment 与 Perception 位于领域层。</figcaption>
+  </figure>
+  <p>在这个架构下，Agent Core 只需要理解任务、上下文、模型响应、工具调用与嵌套事件流；具体的游戏画面理解、坐标定位与设备驱动均封装在领域扩展内部，为后续迁移到 Coding 或 Browser 领域打下坚实基础。</p>
+</section>
+
+<section id="s3">
+  <h2><span class="num">03</span>从第一天区分通用内核和领域能力</h2>
+  <p>采用微内核（Microkernel）边界划分，保持模块接口清爽，同时避免过早引入重型插件系统。领域扩展通过代码显式注册自身提供的 Tools、Instructions、Context 策略与权限规则。</p>
+  <figure>
+    <div class="diagram">
+      <div class="inner">
+        <b style="text-align:center">Domain Extensions · 领域扩展</b>
+        <div class="cols3">
+          <div class="node blue"><b>Game Domain</b><small>当前实现（含 Visual Controller）</small></div>
+          <div class="node"><b>Coding Domain</b><small>未来扩展（Phase 7 验证）</small></div>
+          <div class="node"><b>Browser Domain</b><small>未来扩展（可抽离共享 GUI 层）</small></div>
+        </div>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="node"><b>Domain Registration Interface</b><small>Tools · Instructions · Context Policy · Permission Rules · SubLoop Executors</small></div>
+      <div class="arrow">↓</div>
+      <div class="inner" style="background:var(--purplebg)">
+        <b style="text-align:center;color:var(--purple)">Agent Core</b>
+        <div class="cols3">
+          <div class="node"><b>Agent Loop</b></div>
+          <div class="node"><b>Model Adapter</b></div>
+          <div class="node"><b>Context Engine</b></div>
+          <div class="node"><b>Tool Runtime</b></div>
+          <div class="node"><b>SubLoop Protocol</b></div>
+          <div class="node"><b>Session &amp; Events</b></div>
+        </div>
+      </div>
+    </div>
+  </figure>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>通用内核（Agent Core）</th><th>游戏领域扩展（domains/game）</th></tr></thead>
+      <tbody>
+        <tr><td>Agent Loop &amp; Budget / Cancellation</td><td>Game Instructions &amp; 任务模板</td></tr>
+        <tr><td>Multimodal Model Adapter</td><td>System One Decision Model 适配</td></tr>
+        <tr><td>Tool Registry &amp; Tool Runtime</td><td>Click、Swipe、Wait、Observe 等原子工具</td></tr>
+        <tr><td>SubLoop 委托协议（步数/超时/事件冒泡）</td><td>Dynamic Visual Controller 与两档终止验证</td></tr>
+        <tr><td>Context Engine（投影、裁剪、前缀缓存布局）</td><td>游戏视觉滑窗策略与 Observation 注入规则</td></tr>
+        <tr><td>Permission Policy 框架</td><td>高危游戏操作拦截规则（充值、消耗、分解）</td></tr>
+        <tr><td>Session &amp; Memory Interface</td><td>游戏状态、地图拓扑与已验证控制器库</td></tr>
+        <tr><td>Event &amp; Trace + Blob Store</td><td>Android 高速截帧、Grounding 管道与 ADB 驱动</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="callout"><strong>架构演化策略：</strong>现阶段将 <code>Visual Controller</code> 与 <code>Decision Model</code> 放在 <code>domains/game/</code> 内保持内核纯净；未来接入 Browser Agent 等第二个 GUI 领域时，再将共性部分提炼为共享的 <code>capabilities/gui/</code>。</div>
+</section>
+
+<section id="s4">
+  <h2><span class="num">04</span>最值得亲手实现的八大模块与三项关键机制</h2>
+  <p>以下八个模块构成了现代 Agent Harness 的核心骨架，其中 <strong>Context Engine、Agent Loop 和 Tool Runtime</strong> 具有最高的跨领域迁移价值。</p>
+  <div class="steps">
+    <div class="step"><div class="stepnum">01</div><div><h3>Agent Loop</h3><div class="muted">核心运行循环</div><p>驱动持续观察、推理、工具调用、预算检查、级联取消与任务收束。</p></div></div>
+    <div class="step"><div class="stepnum">02</div><div><h3>Model Adapter</h3><div class="muted">统一多模态模型接口</div><p>从第一天原生支持图文多模态消息、Tool Calling、结构化输出（Pydantic Schema）与用量统计，统一适配通用 LLM、推理模型与快决策模型。</p></div></div>
+    <div class="step"><div class="stepnum">03</div><div><h3>Tool Runtime</h3><div class="muted">工具运行时</div><p>承接工具注册、参数校验、权限审批、超时控制、结构化错误分类与执行观测。</p></div></div>
+    <div class="step"><div class="stepnum">04</div><div><h3>Context Engine</h3><div class="muted">上下文构建与压缩引擎</div><p>将事件流按需投影为模型消息：控制历史截图保留窗口、固定静态 Prompt 前缀以命中 Prompt Caching、隔离长程子循环噪音。</p></div></div>
+    <div class="step"><div class="stepnum">05</div><div><h3>Session &amp; State</h3><div class="muted">会话与状态管理</div><p>清晰区分完整事件轨迹、模型可见上下文、任务运行状态与断点恢复检查点。</p></div></div>
+    <div class="step"><div class="stepnum">06</div><div><h3>SubLoop &amp; Controller Runtime</h3><div class="muted">子循环委托与视觉控制器</div><p>内核提供带预算、超时与取消透传的子循环框架；游戏领域在其上实现动态 Prompt/Rubrics 驱动的 System One 闭环与分层终止验证。</p></div></div>
+    <div class="step"><div class="stepnum">07</div><div><h3>Event &amp; Trace</h3><div class="muted">树状事件流与可观测性</div><p>基于 <code>trace_id / span_id / parent_span_id</code> 记录嵌套执行轨迹，拆分截帧、定位、推理与执行耗时，支撑回放与定量评测。</p></div></div>
+    <div class="step"><div class="stepnum">08</div><div><h3>Memory</h3><div class="muted">分层记忆系统</div><p>区分当前任务工作记忆、跨任务经验摘要、游戏领域知识以及经过验证的持久控制器规格。</p></div></div>
+  </div>
+
+  <h3>纳入前四阶段的三项生产级 Harness 机制</h3>
+  <div class="cols3">
+    <div class="tile">
+      <h3>1. 预算与级联取消</h3>
+      <p>除最大步数与墙钟超时外，跟踪 Token 与请求费用预算；共享 <code>CancellationToken</code> 穿透外层 Loop 与 System One 内循环，确保人工中断或超时可干净收敛。</p>
+    </div>
+    <div class="tile">
+      <h3>2. 工具错误分类语义</h3>
+      <p>区分三类错误：<strong>参数校验错</strong>（返回模型自修复）、<strong>瞬态环境错</strong>（ADB 抖动/加载超时，Runtime 退避重试）、<strong>不可恢复/越权错</strong>（立即中止或升级给 System Two）。</p>
+    </div>
+    <div class="tile">
+      <h3>3. 权限与安全护栏</h3>
+      <p>在 <code>Tool Runtime</code> 前置规则拦截器，对游戏中的充值、消耗稀有货币、分解高阶装备执行硬拦截或人工确认；该机制可直接迁移至 Coding Agent 的高危命令审批。</p>
+    </div>
+  </div>
+</section>
+
+<section id="s5">
+  <h2><span class="num">05</span>Agent Loop、视觉定位与嵌套控制循环</h2>
+  <p>第一版 Agent Loop 保持极简，用清晰可读的异步循环承载核心控制逻辑，同时在入口处预留 <code>Budget</code>、<code>CancellationToken</code> 和 <code>Span</code> 上下文。</p>
+
+  <div class="codehead"><span>core/loop.py · 极简概念骨架</span><button type="button" onclick="copyCode(this)">复制代码</button></div>
+<pre><code>async def run_agent(task: str, session: Session, budget: Budget, cancel: CancellationToken):
+    with trace.span("agent.run", task=task) as root_span:
+        session.add_user_message(task)
+
+        while not session.finished:
+            cancel.raise_if_cancelled()
+            budget.check_step_and_cost()
+
+            # ContextBuilder 负责静态前缀稳定 + 视觉滑窗裁剪 + 最新状态注入
+            messages = context_builder.build(session)
+            response = await model.generate(
+                messages=messages,
+                tools=tool_registry.schemas(),
+                span_id=root_span.id,
+            )
+            budget.record(response.usage)
+            session.append_model_response(response)
+
+            if not response.tool_calls:
+                return response
+
+            for call in response.tool_calls:
+                # 统一经过参数校验、权限护栏、错误分类与取消透传
+                result = await tool_runtime.execute(
+                    call,
+                    parent_span_id=root_span.id,
+                    cancel=cancel,
+                )
+                session.append_tool_result(call.id, result)</code></pre>
+
+  <h3>关键设计 A：Observation 注入策略（Phase 2 明确）</h3>
+  <p>多模态游戏 Agent 每一步都依赖最新画面。推荐采用<strong>“动作工具自动附带操作后快照 + <code>ContextBuilder</code> 滑窗管理”</strong>的组合方案：</p>
+  <ul>
+    <li>执行 <code>click</code> / <code>swipe</code> / <code>wait</code> 后，工具等待界面稳定并自动捕获一帧最新 <code>Observation</code> 作为工具返回的一部分，省去额外的 <code>screenshot</code> 推理轮次。</li>
+    <li><code>ContextBuilder</code> 在构造模型消息时，默认仅将最近 <strong>2–3 帧</strong>以原图形式放入上下文，更早的历史观察自动折叠为文本摘要与 <code>screenshot_ref</code> 引用，从第一天杜绝截图 Token 爆炸。</li>
+    <li>System Prompt、Tool Schemas 与稳定的游戏静态规则固定在消息前缀，动态截图与短期历史追加在尾部，最大化命中模型提供商的 Prompt Caching。</li>
+  </ul>
+
+  <h3>关键设计 B：视觉感知与坐标定位（Perception &amp; Grounding）</h3>
+  <p>将<strong>“动作意图选择”</strong>与<strong>“像素坐标绑定”</strong>显式解耦。领域层统一产出结构化的 <code>Observation</code> 对象，同时服务于 System Two 与 System One：</p>
+  <div class="codehead"><span>domains/game/perception/observation.py · 结构定义示例</span><button type="button" onclick="copyCode(this)">复制代码</button></div>
+<pre><code>class CandidateTarget(BaseModel):
+    id: str                     # 如 "btn_alliance" 或 "som_04"
+    label: str                  # OCR 文本 / 模板名 / 视觉描述
+    bbox: tuple[int, int, int, int]
+    center: tuple[int, int]
+    source: Literal["ocr", "template", "vlm_grounding"]
+    confidence: float
+
+class Observation(BaseModel):
+    screenshot_ref: str         # 外置 Blob 路径，如 blobs/9a3f...png
+    resolution: tuple[int, int]
+    timestamp_ms: int
+    candidates: list[CandidateTarget] = []
+    capture_ms: int             # 截帧耗时，写入 Trace 监控瓶颈</code></pre>
+
+  <h3>关键设计 C：嵌套控制循环与两档终止验证</h3>
+  <p>System One 视觉控制器以普通工具的形式注册在 <code>Tool Runtime</code> 中，内部实现 <code>SubLoop</code> 协议，继承父级 <code>parent_span_id</code> 与 <code>CancellationToken</code>：</p>
+  <figure>
+    <div class="diagram">
+      <div class="inner">
+        <b>Outer Loop · System Two（规划与编排）</b>
+        <div class="inlineflow"><span>Observe</span><i>→</i><span>Reason</span><i>→</i><span>Call <code>run_visual_controller(spec)</code></span></div>
+      </div>
+      <div class="arrow">↓<span>委托控制权 + 透传 parent_span_id &amp; CancellationToken</span></div>
+      <div class="node blue">
+        <b>Inner Loop · System One（高频闭环控制）</b>
+        <div class="inlineflow"><span>高速截帧 &amp; Grounding</span><i>→</i><span>快决策选动作</span><i>→</i><span>执行 &amp; 卡死检测</span></div>
+        <small>↻ 持续执行直至触发 done / abort / 步数上限 / 取消信号</small>
+      </div>
+      <div class="arrow">↓<span>两档终止验证（verify_completion）</span></div>
+      <div class="cols">
+        <div class="node green"><b>Tier 1 · 确定性校验（优先）</b><small>OCR 关键词命中 · 关键图标模板匹配 · 界面状态特征</small></div>
+        <div class="node amber"><b>Tier 2 · 轻量 VLM 复核（兜底）</b><small>面向开放式目标，仅在触发 done 时执行单次校验</small></div>
+      </div>
+      <div class="arrow">↓<span>仅返回紧凑摘要 + 最终截图引用 + 关键异常</span></div>
+      <div class="node"><b>Tool Result → System Two 恢复控制权继续规划</b></div>
+    </div>
+    <figcaption>Nested Agent Loop：完整过程写入 Trace，仅紧凑结果回传至 System Two 上下文。</figcaption>
+  </figure>
+</section>
+
+<section id="s6">
+  <h2><span class="num">06</span>Event-driven Trace：事件流、外置快照与轻量回放</h2>
+  <p>从 Phase 1 起即将运行过程记录为带嵌套层级关系的 JSONL 事件流。截图与大体积二进制数据统一存入本地内容寻址目录（<code>blobs/&lt;sha256&gt;.png</code>），事件日志仅保存轻量引用与各阶段毫秒耗时。</p>
+
+  <div class="codehead"><span>trace.jsonl · 嵌套 Span 事件示例</span><button type="button" onclick="copyCode(this)">复制代码</button></div>
+<pre><code>{"trace_id":"t_01","span_id":"sp_01","parent_span_id":null,"ts":1764550001000,"type":"task.started","task":"完成每日联盟签到"}
+{"trace_id":"t_01","span_id":"sp_02","parent_span_id":"sp_01","ts":1764550003200,"type":"model.completed","model":"system_two","duration_ms":2180,"cost_usd":0.0042}
+{"trace_id":"t_01","span_id":"sp_03","parent_span_id":"sp_01","ts":1764550003210,"type":"tool.started","tool":"run_visual_controller","objective":"进入联盟界面"}
+{"trace_id":"t_01","span_id":"sp_04","parent_span_id":"sp_03","ts":1764550003490,"type":"controller.step","step":1,"action":"swipe_left","screenshot_ref":"blobs/a8c1f2.png","timings_ms":{"capture":95,"grounding":40,"decide":145,"exec":110}}
+{"trace_id":"t_01","span_id":"sp_05","parent_span_id":"sp_03","ts":1764550004920,"type":"controller.verified","tier":"deterministic_ocr","passed":true,"screenshot_ref":"blobs/d4e90b.png"}
+{"trace_id":"t_01","span_id":"sp_03","parent_span_id":"sp_01","ts":1764550004930,"type":"tool.completed","status":"success","steps":4,"duration_ms":1720}</code></pre>
+
+  <figure>
+    <div class="diagram">
+      <div class="cols3">
+        <div class="node"><b>Model Adapter</b></div>
+        <div class="node"><b>Tool Runtime</b></div>
+        <div class="node"><b>Domain / Controller</b></div>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="node blue">
+        <b>Event Stream（JSONL） + Blob Store（PNG）</b>
+        <div class="inlineflow"><span>span_01</span><span>span_02</span><span>span_03</span><span>span_04</span><span>span_05</span></div>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="cols">
+        <div class="node"><b>Context Engine</b><small>按策略投影为当前推理上下文</small></div>
+        <div class="node green"><b>HTML Trace Viewer（Phase 2）</b><small>单文件时间线回放每帧画面、候选项与决策理由</small></div>
+        <div class="node"><b>Offline Evaluator（Phase 3+）</b><small>静态帧单步回归与端到端指标统计</small></div>
+        <div class="node"><b>Session Store</b><small>任务状态持久化与断点恢复</small></div>
+      </div>
+    </div>
+  </figure>
+
+  <div class="callout green"><strong>调试提效关键：</strong>在 Phase 2 就编写一个 100 行左右的脚本，将单次运行的 <code>trace.jsonl</code> 与 <code>blobs/</code> 渲染为静态 HTML 时间线。人眼可以直接回看每一步模型看到的画面、标注框、Prompt 摘要与各环节耗时，调优效率远高于翻阅纯文本日志。</div>
+</section>
+
+<section id="s7">
+  <h2><span class="num">07</span>推荐的项目目录与链路选型</h2>
+  <p>目录结构严格反映 <strong>Core 与 Domain 解耦</strong>：视觉控制器、高速截帧与坐标定位内聚于 <code>domains/game/</code>，<code>core/</code> 与 <code>tools/</code> 保持完全领域无关。</p>
+
+  <div class="codehead"><span>agent-harness/ · 推荐项目结构</span><button type="button" onclick="copyCode(this)">复制代码</button></div>
+<pre><code>agent-harness/
+├── core/
+│   ├── loop.py                 # 极简异步 Agent Loop
+│   ├── subloop.py              # 通用子循环委托协议（预算/超时/取消/Span 冒泡）
+│   ├── budget.py               # 步数、耗时、Token 与费用守卫 + CancellationToken
+│   ├── session.py              # 会话状态与检查点
+│   ├── context.py              # Context Engine（事件投影、滑窗、缓存前缀）
+│   ├── events.py               # 结构化 Span 事件定义与记录器
+│   └── config.py
+├── models/
+│   ├── base.py                 # 多模态消息、Tool Call、结构化输出抽象
+│   └── llm/                    # OpenAI / Anthropic / Gemini 等官方 SDK 适配
+├── tools/
+│   ├── registry.py             # 工具注册与 Schema 导出
+│   ├── runtime.py              # 统一执行管道
+│   ├── errors.py               # 三类结构化工具错误定义
+│   ├── permissions.py          # 权限规则与高危拦截钩子
+│   └── schema.py
+├── domains/
+│   └── game/
+│       ├── env/
+│       │   ├── android.py      # ADB 动作执行与设备生命周期
+│       │   └── capture.py      # 高速截帧（scrcpy / minicap / 模拟器接口）
+│       ├── perception/
+│       │   ├── observation.py  # 结构化 Observation 定义
+│       │   └── grounding.py    # OCR / 模板匹配 / 视觉定位管道
+│       ├── controller/
+│       │   ├── specification.py
+│       │   ├── visual.py       # Dynamic Visual Controller（实现 SubLoop）
+│       │   ├── decision_model.py
+│       │   └── verifier.py     # Tier 1 确定性 + Tier 2 VLM 两档终止验证
+│       ├── tools/              # click / swipe / wait / run_visual_controller
+│       ├── policies/           # 游戏上下文滑窗策略 &amp; 高危操作规则
+│       ├── instructions/
+│       └── knowledge/
+├── storage/
+│   ├── session_store.py        # SQLite / JSON 状态持久化
+│   ├── trace_store.py          # JSONL 事件写入与查询
+│   └── blob_store.py           # 截图内容寻址存储（blobs/）
+├── evals/
+│   ├── trace_viewer.py         # JSONL + 截图 → 静态 HTML 回放页
+│   ├── offline_frames/         # Phase 3 静态截图单步回归集
+│   └── runner.py               # 批量指标评测脚本
+├── interfaces/
+│   └── cli.py
+└── main.py</code></pre>
+
+  <h3>基础技术选型与链路现实校验</h3>
+  <ul>
+    <li><strong>基础栈</strong>：Python 3.11+、<code>asyncio</code>、Pydantic v2、官方模型 SDK、JSONL + SQLite。先亲手构建核心抽象，深入理解问题本质后再决定是否引入外部编排框架或向量数据库。</li>
+    <li><strong>低延迟截帧链路（关键工程项）</strong>：命令行 <code>adb exec-out screencap -p</code> 在常见模拟器上单次耗时常达 400ms–1200ms，会直接吞噬 System One 的速度优势。Phase 2 实现 <code>capture.py</code> 时优先评估 <code>scrcpy</code> / <code>minicap</code> / 模拟器原生截帧接口，并持续通过 Trace 中的 <code>timings_ms.capture</code> 监控截帧延迟。</li>
+  </ul>
+</section>
+
+<section id="s8">
+  <h2><span class="num">08</span>分阶段开发路线：按 Harness 能力逐步演进</h2>
+  <p>将开发节奏与 Harness 核心知识点的学习深度绑定，前移视觉滑窗、回放器与离线单步验证，让每个阶段都能快速形成可观测、可对比的反馈闭环。</p>
+  <div class="steps">
+    <div class="step">
+      <div class="stepnum">01</div>
+      <div>
+        <h3>Minimal Core <span class="badge">Agent Loop &amp; Tool Runtime</span></h3>
+        <p>实现极简异步 Loop、多模态 Model Adapter、Tool Runtime（含三类错误语义与权限钩子）、<code>Budget / CancellationToken</code> 以及带 <code>parent_span_id</code> 的 JSONL Event Logger。</p>
+        <div class="deliverable">交付：命令行可运行的通用工具调用 Agent（用本地模拟工具完成端到端测试）。</div>
+        <div class="accept">验收：自然语言可驱动多轮工具调用；触发超时或 Ctrl+C 可干净中断并留下完整 Span Trace。</div>
+      </div>
+    </div>
+    <div class="step">
+      <div class="stepnum">02</div>
+      <div>
+        <h3>Game Env &amp; Visual Baseline <span class="badge green">环境、定位与基础视觉上下文</span></h3>
+        <p>接入高速截帧与 ADB 动作执行，建立结构化 <code>Observation</code> 与基础 Grounding 管道；加入<strong>极简视觉上下文滑窗（保留近 2–3 帧原图）</strong>与稳定前缀布局；同步编写轻量 <strong>HTML Trace Viewer</strong>。</p>
+        <div class="deliverable">交付：纯 System Two 游戏 Agent + 单文件 HTML 时间线回放工具 + 基线评测记录。</div>
+        <div class="accept">验收：纯 System Two 稳定跑通 2–3 个挂机日常任务，拿到真实的成功率、墙钟耗时与分环节延迟基线。</div>
+      </div>
+    </div>
+    <div class="step">
+      <div class="stepnum">03</div>
+      <div>
+        <h3>Dynamic Visual Controller <span class="badge">异构协作与子循环委托</span></h3>
+        <p>实现 <code>SubLoop</code> 通用委托协议与游戏 <code>VisualController</code>，引入两档 <code>verify_completion</code>；先采集 20–30 帧真实游戏截图建立<strong>离线单步回归集</strong>验证 System One 决策准确率，再接入真机 Navigate 闭环。</p>
+        <div class="deliverable">交付：Navigate POC 对比报告（双系统方案 vs Phase 2 纯 System Two 基线）。</div>
+        <div class="accept">验收：System Two 单次工具调用即可可靠完成多步导航，且可靠性、速度与费用指标优于基线。</div>
+      </div>
+    </div>
+    <div class="step">
+      <div class="stepnum">04</div>
+      <div>
+        <h3>Context Engineering <span class="badge">长程上下文控制</span></h3>
+        <p>完善历史事件裁剪、长程任务分段摘要、工具结果压缩、Prompt Caching 命中率观测以及控制器内外上下文的深度隔离。</p>
+        <div class="deliverable">交付：多策略可插拔的 <code>ContextEngine</code> 与 Token 增长曲线分析。</div>
+        <div class="accept">验收：连续运行 30 分钟 / 50+ 步长程日常任务，单轮输入 Token 保持平稳受控。</div>
+      </div>
+    </div>
+    <div class="step">
+      <div class="stepnum">05</div>
+      <div>
+        <h3>Session &amp; Memory <span class="badge">状态持久化与经验沉淀</span></h3>
+        <p>实现任务中断恢复、游戏界面知识库，以及经过验证的持久 <code>Controller Specification</code> 版本管理与复用机制。</p>
+        <div class="deliverable">交付：SQLite Session Store + 版本化 Controller Library。</div>
+        <div class="accept">验收：任务中途重启可平滑续跑；高频导航与日常流程可直接复用已沉淀的控制器规格。</div>
+      </div>
+    </div>
+    <div class="step">
+      <div class="stepnum">06</div>
+      <div>
+        <h3>Evaluation &amp; Feedback <span class="badge">评测工程闭环</span></h3>
+        <p>完善批量任务回放、自动失败归因（定位误差 / 决策错误 / 弹窗阻塞 / 验证误判）、控制器版本对比与回归门禁。</p>
+        <div class="deliverable">交付：自动化评测流水线与多版本指标对比面板。</div>
+        <div class="accept">验收：每次修改 Prompt、Grounding 或控制器策略都能通过离线与在线数据量化验证收益。</div>
+      </div>
+    </div>
+    <div class="step">
+      <div class="stepnum">07</div>
+      <div>
+        <h3>Generalization <span class="badge">迈向通用 Agent Harness</span></h3>
+        <p>接入第二种非游戏领域（如 Coding Agent 或 Browser Agent），以真实需求检验 <code>core/</code> 与 <code>tools/</code> 抽象的通用性并完成重构。</p>
+        <div class="deliverable">交付：复用同一内核运行的第二个领域 Agent。</div>
+        <div class="accept">验收：无需改动 <code>core/loop.py</code> 即可驱动新领域完成端到端任务。</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="s9">
+  <h2><span class="num">09</span>对照研究清单：先独立设计，再横向比对</h2>
+  <p>将成熟的开源与商业 Agent Harness 作为参考基线和设计对照。最高效的学习节奏是：先针对当前阶段的模块写出自己的第一版实现，再带着具体问题去阅读同类系统的解法。</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>参考对象</th><th>重点研究方向</th></tr></thead>
+      <tbody>
+        <tr><td>ARTEMIS</td><td>GUI 操作抽象、视觉定位（Grounding）、任务状态验证</td></tr>
+        <tr><td>Claude Code</td><td>Context Engineering、Prompt Cache 布局、工具权限护栏、Subagent 委托</td></tr>
+        <tr><td>Codex</td><td>Agent Runtime、Session 持久化、工具执行与错误语义</td></tr>
+        <tr><td>Pi Agent</td><td>极简 Agent Core 的克制设计与清晰边界</td></tr>
+        <tr><td>Gamer</td><td>高频视觉控制闭环、Rollout 轨迹采集与环境反馈机制</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="s10">
+  <h2><span class="num">10</span>克制演进：用真实需求检验通用抽象</h2>
+  <p>自建 Agent Harness 最大的工程风险在于过早设计宏大抽象。坚持以真实场景驱动演进：先让挂机手游 Agent 真正稳定好用，再通过第二个真实领域反向提炼通用内核。</p>
+  <figure>
+    <div class="diagram">
+      <div class="node"><b>Specialized Game Agent</b><small>解决真实、边界明确、可量化的游戏控制任务</small></div>
+      <div class="arrow">↓</div>
+      <div class="node blue"><b>Reusable Agent Core</b><small>沉淀经过实测验证的 Loop、Context、Tool 与 SubLoop 机制</small></div>
+      <div class="arrow">↓</div>
+      <div class="cols">
+        <div class="node"><b>Game Domain</b></div>
+        <div class="node"><b>Second Domain（Coding / Browser）</b></div>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="node purple"><b>General-purpose Agent Harness</b><small>经由多领域真实任务验证的通用运行时</small></div>
+    </div>
+  </figure>
+  <div class="summary">
+    <p>通过亲手搭建这套 Harness，你将完整掌控 Agent 运行时的六个关键控制点：</p>
+    <ul>
+      <li><strong>调用时机</strong>：何时触发推理、何时收敛结束、何时施加预算与取消约束。</li>
+      <li><strong>视觉与上下文边界</strong>：模型每一轮看到哪些画面、历史事件如何投影与缓存。</li>
+      <li><strong>工具执行契约</strong>：参数校验、权限护栏与三类错误语义如何协同工作。</li>
+      <li><strong>控制权交接</strong>：System Two 如何通过 <code>SubLoop</code> 向 System One 委托并回收控制权。</li>
+      <li><strong>感知与验证分离</strong>：坐标定位如何独立演进、终止条件如何可靠验证。</li>
+      <li><strong>可观测与迭代闭环</strong>：如何借助嵌套 Span Trace、静态回放器与离线帧集持续量化改进。</li>
+    </ul>
+    <div class="callout"><strong>下一步行动：</strong>直接进入 Phase 1，先实现 <code>core/loop.py</code>、<code>core/events.py</code>、<code>core/budget.py</code> 与 <code>tools/runtime.py</code> 的最小闭环，确保多模态接口、错误分类与 Span 追踪从第一天就位，随后在 Phase 2 接入游戏环境跑出第一份真实基线。</div>
+  </div>
+</section>
+
+<footer class="muted">Agent Harness Research Project · 技术设计方案 v0.2 · 融合多模态工程细节、内核解耦与分阶段可观测闭环</footer>
+</main>
+</div>
+
+<script>
+async function copyCode(btn){
+  const text = btn.parentElement.nextElementSibling.innerText;
+  try{
+    await navigator.clipboard.writeText(text);
+  }catch(e){
+    const el = document.createElement('textarea');
+    el.value = text;
+    document.body.appendChild(el);
+    el.select();
+    document.execCommand('copy');
+    el.remove();
+  }
+  btn.textContent = '已复制';
+  setTimeout(() => { btn.textContent = '复制代码'; }, 1200);
+}
+const links = [...document.querySelectorAll('nav a')];
+if('IntersectionObserver' in window){
+  const obs = new IntersectionObserver(entries => {
+    for(const e of entries){
+      if(e.isIntersecting){
+        links.forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + e.target.id));
+      }
+    }
+  }, { rootMargin: '-8% 0px -65% 0px' });
+  document.querySelectorAll('section[id]').forEach(s => obs.observe(s));
+}
+</script>
+</body>
+</html>

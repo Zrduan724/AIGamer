@@ -1,0 +1,726 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ARTEMIS 游戏专用 Agent Harness 改造方案与研究综述</title><style>
+:root{--ink:#162b3a;--muted:#62717c;--line:#dce4e8;--paper:#fff;--bg:#f4f7f8;--teal:#087b76;--slow:#7351ad}*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:20px}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.85 system-ui,-apple-system,"Microsoft YaHei","PingFang SC",sans-serif}a{color:var(--teal);text-decoration:none;overflow-wrap:anywhere}a:hover{text-decoration:underline}.layout{max-width:1440px;display:grid;grid-template-columns:265px minmax(0,1fr);gap:26px;margin:auto;padding:28px}aside{position:sticky;top:28px;align-self:start;max-height:calc(100vh - 56px);overflow:auto;padding:20px;background:var(--paper);border:1px solid var(--line);border-radius:14px}aside b{font-size:12px;letter-spacing:.15em;text-transform:uppercase;color:var(--muted)}aside a{display:block;font-size:13px;line-height:1.5;color:var(--ink);padding:9px 0;border-bottom:1px solid #edf0f2}aside button{width:100%;margin-top:18px;background:var(--ink);color:white;border:0;border-radius:7px;padding:11px;font:inherit;cursor:pointer}main{min-width:0;background:var(--paper);border:1px solid var(--line);border-radius:18px;padding:46px 56px}header{border-bottom:1px solid var(--line);padding-bottom:26px;margin-bottom:24px}.eyebrow{font-size:12px;letter-spacing:.15em;color:var(--teal);font-weight:700}h1{font-size:clamp(32px,5vw,54px);line-height:1.2;letter-spacing:-.035em;margin:16px 0 12px}header p{margin:0;color:var(--muted)}.lead{font-size:21px;color:var(--muted);line-height:1.65;margin:12px 0 22px}.notice{background:#f5f8fa;border-left:3px solid #82949f;padding:14px 18px;font-size:14px;color:#455864;margin:24px 0}h2{font-size:28px;line-height:1.45;margin:48px 0 18px;padding-top:22px;border-top:1px solid var(--line);letter-spacing:-.02em}h3{font-size:20px;margin:30px 0 12px;line-height:1.5}h4{margin:0 0 10px;font-size:16px}p{margin:12px 0}strong{font-weight:700}table{border-collapse:collapse;width:100%;font-size:14px;margin:20px 0;display:table}th,td{text-align:left;vertical-align:top;padding:11px 12px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}th{background:#edf4f4;color:#1b494b;font-weight:650}tr:nth-child(even) td{background:#fafcfc}pre{background:#182b38;color:#e1eef3;padding:20px;border-radius:10px;overflow:auto;line-height:1.55;font-size:13px}code{font-family:Consolas,"SFMono-Regular",monospace;font-size:.88em}p code,td code,li code{background:#eef4f4;border-radius:4px;padding:2px 5px;overflow-wrap:anywhere}pre code{font-size:inherit}.diagram{border:1px solid var(--line);background:#fbfdfd;border-radius:12px;padding:20px;margin:22px 0}.diagram small,.roadmap small{display:block;font-size:12px;color:var(--muted);line-height:1.6}.lane{display:flex;align-items:center;gap:8px;margin:8px 0}.lane>b{min-width:86px;font-size:13px}.node{background:white;border:1px solid #cbd8dd;border-radius:8px;padding:12px;flex:1;text-align:center;line-height:1.55;font-size:14px}.node b{display:block}.node small{margin-top:6px}.node.slow{background:#f3effb;border-color:#c9bce6}.node.fast{background:#e6f4f1;border-color:#9ecbc3}.node.warn{background:#fcf2e9;border-color:#e6c9ab}.arrow,.down{color:#879aa5;font-weight:bold}.down{text-align:center;line-height:1.6;padding:4px}.down small{display:inline}.arch{max-width:760px;margin-inline:auto}.arch>.node{width:100%}.twocol,.threecol{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}.threecol{grid-template-columns:repeat(3,minmax(0,1fr))}.twocol>small{grid-column:1/-1}.barrow{display:grid;grid-template-columns:minmax(110px,190px) 1fr 60px;gap:10px;align-items:center;font-size:13px;margin:12px 0}.track{height:19px;background:#e9eff1;border-radius:3px;overflow:hidden}.track i{height:100%;display:block;background:#8ea5b0;border-radius:3px}.track i.accent{background:var(--teal)}.metrics{display:grid;grid-template-columns:1fr 1fr;gap:12px;border-top:1px solid var(--line);padding-top:14px;margin:20px 0 10px}.metrics strong{font-size:28px;color:var(--teal)}.muted{color:var(--muted);font-size:13px}.roadmap{border-left:2px solid #c3dbd7;margin:24px 0 24px 8px;padding-left:26px}.roadmap>div{position:relative;margin:0 0 25px}.roadmap>div:before{content:"";width:11px;height:11px;background:var(--teal);border:3px solid #fff;box-sizing:content-box;border-radius:50%;position:absolute;left:-35px;top:5px}.roadmap p{margin:5px 0}.quote{font-size:21px;line-height:1.6;font-weight:650;border-left:4px solid var(--teal);padding:12px 20px;background:#f0f7f6;margin:24px 0}footer{border-top:1px solid var(--line);margin-top:36px;padding-top:18px;color:var(--muted);font-size:12px}ul{padding-left:23px}@media(max-width:950px){.layout{display:block;padding:12px}aside{position:static;max-height:none;margin-bottom:12px}aside nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}main{padding:30px 24px}}@media(max-width:550px){main{padding:22px 15px}h2{font-size:23px}.lane{flex-wrap:wrap}.lane>b{width:100%}.threecol,.twocol{grid-template-columns:1fr}.barrow{grid-template-columns:112px 1fr 42px;gap:6px}.diagram{padding:12px}table{font-size:12px}th,td{padding:7px 5px}.lead{font-size:18px}}@media print{body{background:white;font-size:11pt}.layout{display:block;padding:0;max-width:none}aside{display:none}main{padding:0;border:0;border-radius:0}h2,h3{break-after:avoid}tr,.diagram,.notice,.roadmap>div{break-inside:avoid}pre{white-space:pre-wrap;overflow-wrap:anywhere}a{color:inherit}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}@page{margin:16mm}}
+</style></head><body><div class="layout"><aside><b>Contents · 目录</b><nav><a href="#section-1">一、先明确改造方向：从 Mobile Agent 到 Game Agent</a><a href="#section-2">二、近期相关研究</a><a href="#section-3">三、重点研究 AutoPILOT：为什么游戏 Agent 需要新的执行机制？</a><a href="#section-4">四、建议的 Game Agent Harness 架构</a><a href="#section-5">五、ARTEMIS 原有模块应该怎么改？</a><a href="#section-6">六、还可以借鉴哪些研究的思路？</a><a href="#section-7">七、如何建立自己的 Game Agent Benchmark？</a><a href="#section-8">八、项目演进路线</a><a href="#section-9">九、最终是不是在构建游戏 RL Environment？</a><a href="#section-10">十、最终建议</a></nav><button onclick="window.print()">打印 / 另存为 PDF</button></aside><main><header><div class="eyebrow">TECHNICAL PROPOSAL / GAME AI</div><h1>ARTEMIS 游戏专用<br>Agent Harness 改造方案</h1><p>研究综述 · 系统架构 · 评测工程 · 实施路线 &nbsp; | &nbsp; 2026.11.30</p></header><div class="lead">从 Mobile Automation 到 Game Agent Harness：实时交互、游戏理解、自主探索、自动化测试与持续经验积累。</div>
+<div class="notice"><b>文档范围</b>：根据原对话的完整技术建议整理，保留核心论证、架构图、研究链接、示例代码、评测和实施路线。资料截至 2026-11-30。<a href="https://architecture.37liteapp.com/artemis-eval/">内部 ARTEMIS 评测报告</a>仍无法访问，因此本文不代表内部实验结论；实施优先级需在获得内部失败样本后调整。研究为公开论文或项目方报告，未独立复现。</div>
+<h2 id="section-1">一、先明确改造方向：从 Mobile Agent 到 Game Agent</h2>
+<p>ARTEMIS 是一个不错的改造基座，但如果希望它成为游戏专用 Agent Harness，而不仅仅是能够点击游戏按钮的自动化工具，核心不是增加几个游戏 Skill，而是<strong>重新设计 Agent 与游戏环境之间的感知、决策、执行和反馈机制</strong>。</p>
+<p>游戏公司内部若能接触游戏源码、引擎、测试包、运行日志以及业务数据，相比通用 GUI Agent 就有很大的优势。</p>
+<h3>1.1 普通 App 和游戏有本质区别</h3>
+<table>
+<thead>
+<tr>
+<th>维度</th>
+<th>普通 Android App</th>
+<th>游戏</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>界面结构</td>
+<td>通常有 UI 控件树</td>
+<td>大量内容由游戏引擎直接渲染</td>
+</tr>
+<tr>
+<td>环境变化</td>
+<td>多数页面相对静态</td>
+<td>场景可能持续变化</td>
+</tr>
+<tr>
+<td>操作方式</td>
+<td>点击、滑动、输入</td>
+<td>多点触控、长按、摇杆、组合操作</td>
+</tr>
+<tr>
+<td>操作时效性</td>
+<td>通常允许数秒延迟</td>
+<td>可能需要毫秒级响应</td>
+</tr>
+<tr>
+<td>状态理解</td>
+<td>页面、控件、文字</td>
+<td>角色、敌人、技能、资源、任务、空间关系</td>
+</tr>
+<tr>
+<td>决策依据</td>
+<td>界面语义</td>
+<td>游戏规则、机制、实时状态</td>
+</tr>
+<tr>
+<td>成功判断</td>
+<td>页面是否正确跳转</td>
+<td>玩法逻辑、数值、状态变化是否符合预期</td>
+</tr>
+<tr>
+<td>任务跨度</td>
+<td>数步至数十步</td>
+<td>数秒至数小时，甚至更长</td>
+</tr>
+</tbody>
+</table>
+<p><strong>普通 App 通常会等待 Agent，而实时游戏不会。</strong></p>
+<div class="diagram"><div class="lane"><b>普通 App</b><div class="node">截图</div><div class="arrow">→</div><div class="node slow">LLM 推理 3–5 秒</div><div class="arrow">→</div><div class="node fast">点击仍然有效</div></div><div class="lane"><b>实时游戏</b><div class="node">发现敌人</div><div class="arrow">→</div><div class="node slow">推理期间敌人攻击</div><div class="arrow">→</div><div class="node warn">闪避可能已太迟</div></div><small>图 1｜原始 ARTEMIS Flash 的秒级决策难以直接满足高频游戏控制。</small></div>
+<p>因此，单纯升级模型、优化 Prompt、增加视觉识别能力，并不能完全解决问题。真正需要优化的是 Harness 的执行架构。</p>
+<h2 id="section-2">二、近期相关研究</h2>
+<p>截至 2026 年 11 月 30 日，以下工作与游戏专用 Agent Harness 的方向高度相关。优先阅读 AutoPILOT、Buddy 和 GameDojo。</p>
+<table>
+<thead>
+<tr>
+<th>工作</th>
+<th>时间</th>
+<th>核心研究与参考价值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://arxiv.org/abs/2611.28202">AutoPILOT</a> · <a href="https://autopilot-harness.github.io/">项目主页</a></td>
+<td>2026-11-20，11-25 更新</td>
+<td>针对实时游戏的视觉 Harness；让模型委托动作序列与闭环控制器。</td>
+</tr>
+<tr>
+<td><a href="https://arxiv.org/abs/2611.31570">Buddy — Off-the-Shelf Autonomous Agents for Game Playtesting</a></td>
+<td>2026-11-23</td>
+<td>游戏 QA、未知 RPG 探索、Bug 记录、成功轨迹转回归测试。</td>
+</tr>
+<tr>
+<td><a href="https://arxiv.org/abs/2611.30771">GameDojo</a> · <a href="https://gamedojo-benchmark.github.io/">项目主页</a></td>
+<td>2026-11-23</td>
+<td>20 个游戏、120 个 Boss 战场景，实时交互基准及轨迹训练。</td>
+</tr>
+<tr>
+<td><a href="https://arxiv.org/abs/2610.02200">VISTA</a> · <a href="https://vista-research.github.io/">项目主页</a></td>
+<td>2026-08 项目发布，10 月论文</td>
+<td>视觉感知、可检索视觉记忆与长程推理，帮助理解陌生环境。</td>
+</tr>
+<tr>
+<td><a href="https://arxiv.org/abs/2604.07429">GameWorld</a> · <a href="https://gameworld-bench.github.io/">项目主页</a></td>
+<td>2026-04-08</td>
+<td>34 个游戏、170 个任务，标准化动作接口和状态可验证评测。</td>
+</tr>
+<tr>
+<td><a href="https://game2player.github.io/">Game2Player</a></td>
+<td>近期工作</td>
+<td>Coding Agent 与视觉 Agent 协作构建游戏环境与控制策略、收集轨迹并训练视觉策略。</td>
+</tr>
+<tr>
+<td><a href="https://deepmind.google/blog/sima-2-an-agent-that-plays-reasons-and-learns-with-you-in-virtual-3d-worlds/">SIMA 2 — Google DeepMind</a></td>
+<td>2025-11-13</td>
+<td>基于 Gemini 的通用 3D 世界 Agent，理解指令、探索与从经验中学习。</td>
+</tr>
+<tr>
+<td><a href="https://arxiv.org/abs/2604.02648">GBQA</a></td>
+<td>2026-04-03</td>
+<td>游戏 Bug 自主发现基准；30 个游戏、124 个人工核验的 Bug。</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>研究方向</th>
+<th>代表工作</th>
+<th>对项目的价值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Harness 工程</td>
+<td>AutoPILOT、VISTA、Buddy</td>
+<td>直接指导系统改造</td>
+</tr>
+<tr>
+<td>评测环境</td>
+<td>GameWorld、GameDojo、GBQA</td>
+<td>构建内部评测体系</td>
+</tr>
+<tr>
+<td>专用模型训练</td>
+<td>SIMA 2、Game2Player</td>
+<td>后续能力上限及训练方向</td>
+</tr>
+</tbody>
+</table>
+<p>现阶段建议把主要精力放在第一、第二类，而不是急于训练自己的游戏模型。</p>
+<h2 id="section-3">三、重点研究 AutoPILOT：为什么游戏 Agent 需要新的执行机制？</h2>
+<p>核心问题：为什么能力很强的多模态模型，在游戏时间暂停时可以玩得很好，但实时运行时却表现很差？研究者发现，问题很大程度上出在 Harness 如何将模型输出转换成随时间执行的动作。</p>
+<h3>3.1 实验结果</h3>
+<div class="diagram"><h4>AFK-Bench 实时任务成功率</h4><p class="muted">GPT-6.1 Sol，相同预算，120 个浏览器游戏</p><div class="barrow"><span>VISTA</span><div class="track"><i style="width:38.3%"></i></div><b>38.3%</b></div><div class="barrow"><span>原生 Codex</span><div class="track"><i style="width:38.9%"></i></div><b>38.9%</b></div><div class="barrow"><span>AutoPILOT</span><div class="track"><i class="accent" style="width:68.6%"></i></div><b>68.6%</b></div><div class="metrics"><div><strong>+30.3 pp</strong><small>相对 VISTA 的成功率提升</small></div><div><strong>1/5</strong><small>达到 VISTA 最终成功率的 API 成本（论文报告）</small></div></div><small>来源：<a href="https://arxiv.org/html/2611.28202v2">AutoPILOT v2</a>。</small></div>
+<div class="diagram"><h4>GameWorld：暂停与实时模式</h4><div class="barrow"><span>VISTA · 暂停</span><div class="track"><i style="width:84.1%"></i></div><b>84.1%</b></div><div class="barrow"><span>AutoPILOT · 暂停</span><div class="track"><i class="accent" style="width:82.9%"></i></div><b>82.9%</b></div><div class="barrow"><span>VISTA · 实时</span><div class="track"><i style="width:42.9%"></i></div><b>42.9%</b></div><div class="barrow"><span>AutoPILOT · 实时</span><div class="track"><i class="accent" style="width:80%"></i></div><b>80.0%</b></div><small>来源：<a href="https://arxiv.org/html/2611.28202v2">AutoPILOT v2，GameWorld 实验</a>。浏览器游戏结果不能直接外推到商业手游。</small></div>
+<p>同一个模型，在不同 Harness 下，效果可以产生很大的差距。</p>
+<h3>3.2 AutoPILOT 做对了什么？</h3>
+<div class="diagram"><div class="lane"><b>Level 1</b><div class="node slow">LLM</div><div class="arrow">→</div><div class="node">原子动作</div><div class="arrow">→</div><div class="node slow">LLM</div></div><p>Primitive Action：每个动作由模型单独决定，适合静态菜单。</p><div class="lane"><b>Level 2</b><div class="node slow">LLM</div><div class="arrow">→</div><div class="node fast">移动 → 攻击 → 闪避</div></div><p>Open-loop Macro：一次推理，按指定时间连续执行多个动作，中间不需要调用模型。</p><div class="lane"><b>Level 3</b><div class="node slow">LLM 生成控制代码</div><div class="arrow">→</div><div class="node fast">观察 → 决策 → 执行 ↻</div><div class="arrow">→</div><div class="node">事件唤醒</div></div><p>Closed-loop Controller：运行短期控制程序，持续根据屏幕决定动作，直到完成、超时或需要模型介入。</p></div>
+<p>第三种才是真正有意思的地方。例如模型不需要不断判断什么时候释放技能，而是生成类似以下的控制逻辑：</p>
+<pre><code class="language-python"># 概念伪代码，不是 AutoPILOT 原始实现
+while controller_running:
+    state = perceive_game_screen()
+    if state.player_dead:
+        return "PLAYER_DEAD"
+    if state.enemy_attacking:
+        dodge()
+    elif state.skill_ready:
+        cast_skill()
+    elif state.enemy_visible:
+        normal_attack()
+    if state.battle_finished:
+        return "BATTLE_FINISHED"
+</code></pre>
+<p>本质上，这是把高频决策从 LLM 转移到本地程序。AutoPILOT 的核心不是绑定某种 Coding Harness，而是改变游戏执行层的设计；其研究涵盖不同模型接口与执行后端。原论文的模型及控制器以截图为观察输入，而下文的引擎状态接入是面向内部测试的额外建议。</p>
+<h2 id="section-4">四、建议的 Game Agent Harness 架构</h2>
+<p>以 ARTEMIS 为基座，改造成双层决策、多模态感知、可插拔游戏环境的独立 Harness。</p>
+<div class="diagram arch"><div class="node">Web UI / CLI / MCP / SDK</div><div class="down">↓</div><div class="node"><b>Task Orchestration</b><small>测试目标 · 任务计划 · 检查点</small></div><div class="down">↓</div><div class="node slow"><b>Slow System · LLM / VLM</b><small>场景理解 · 策略规划 · 控制器生成 · 未知问题恢复</small></div><div class="down">↕ <small>策略下发 / 事件唤醒</small></div><div class="node fast"><b>Fast System · 本地执行</b><small>动作序列 · 闭环控制器 · 专用小模型</small></div><div class="down">↕</div><div class="twocol"><div class="node"><b>Perception</b><small>视频流 · OCR / 目标检测 · 游戏 UI Tree · Telemetry / Events</small></div><div class="node"><b>Action Runtime</b><small>点击 / 长按 · 摇杆 / 多点触控 · 键鼠 / 手柄 · 测试接口</small></div></div><div class="down">↕</div><div class="node"><b>Game Environment Adapter</b><small>Android · Unity / UE · PC / Web</small></div><div class="down">↓</div><div class="node"><b>Evaluation &amp; Experience</b><small>Test Oracle · Trajectory · Skill Library · 离线评测</small></div><small>图 4｜建议架构，非 ARTEMIS 当前实现。评测模块实际可订阅各层的状态与轨迹。</small></div>
+<h3>4.1 Perception：从 UI 感知到游戏世界感知</h3>
+<p>ARTEMIS 的感知主要围绕截图、OCR、Accessibility Tree、UI XML 和视觉定位展开。Unity 或 Unreal 直接绘制的游戏元素，Android 系统往往不知道其语义。</p>
+<table>
+<thead>
+<tr>
+<th>等级</th>
+<th>感知来源</th>
+<th>特点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1 像素级（黑盒）</td>
+<td>截图、录屏、OCR、检测、模板匹配</td>
+<td>不依赖源码，兼容性较好</td>
+</tr>
+<tr>
+<td>L2 结构化 UI（灰盒）</td>
+<td>游戏引擎 UI Tree、控件名称、坐标、可交互状态</td>
+<td>解决菜单与控件定位问题</td>
+</tr>
+<tr>
+<td>L3 游戏状态（白盒）</td>
+<td>测试 SDK、血量、任务进度、怪物、技能冷却、道具、业务事件</td>
+<td>精准决策与业务验证</td>
+</tr>
+</tbody>
+</table>
+<p>作为游戏公司内部项目，没有必要强制采用纯视觉方案。网易 <a href="https://github.com/AirtestProject/Airtest">Airtest</a> 和 <a href="https://github.com/AirtestProject/Poco">Poco</a> 是可以考虑复用的成熟自动化基础设施；Poco 可作为 Accessibility 感知后端的补充。白盒信息需要区分提供给 Agent 的观察与仅提供给评测器的真实状态，以避免评测失真。</p>
+<p>建议设计统一 Observation：</p>
+<pre><code class="language-json">{
+  "timestamp": 100.52,
+  "frame_id": 3521,
+  "screenshot": "frame_3521.png",
+  "scene": "battle",
+  "ui_elements": [],
+  "entities": [
+    {"type": "player", "hp": 750, "max_hp": 1000},
+    {"type": "enemy", "distance": 5.2}
+  ],
+  "events": ["skill_cooldown_finished"]
+}
+</code></pre>
+<p>这些是建议字段，不是所有游戏都能提供。感知模块应允许不同信息源缺失，而不是强制每个游戏实现相同状态读取能力。</p>
+<h3>4.2 Action Space：从单次点击到具有时间语义的动作</h3>
+<table>
+<thead>
+<tr>
+<th>层级</th>
+<th>Action 示例</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>原子操作</td>
+<td><code>tap(x, y)</code></td>
+</tr>
+<tr>
+<td>持续操作</td>
+<td><code>hold(x, y, duration)</code></td>
+</tr>
+<tr>
+<td>移动操作</td>
+<td><code>joystick(angle, strength, duration)</code></td>
+</tr>
+<tr>
+<td>并行操作</td>
+<td><code>parallel(move, attack)</code></td>
+</tr>
+<tr>
+<td>序列操作</td>
+<td><code>sequence(move, jump, attack)</code></td>
+</tr>
+<tr>
+<td>条件操作</td>
+<td><code>until(enemy_dead, attack)</code></td>
+</tr>
+<tr>
+<td>控制程序</td>
+<td><code>run_controller(code, timeout)</code></td>
+</tr>
+<tr>
+<td>高层 Skill</td>
+<td><code>complete_daily_quest()</code></td>
+</tr>
+</tbody>
+</table>
+<p>例如一个手游战斗动作可能需要同时移动摇杆和点击技能：</p>
+<pre><code class="language-json">{
+  "type": "parallel",
+  "actions": [
+    {"type": "joystick", "angle": 45, "strength": 0.8, "duration_ms": 1500},
+    {"type": "tap", "target": "skill_1", "delay_ms": 300}
+  ]
+}
+</code></pre>
+<p>底层执行器应支持多点触控、持续按压和精准调度，而不是仅靠普通 ADB Shell 命令逐个发送。建议增加时间戳、最大执行时间、状态前置条件、取消条件；控制器退出后自动释放按键和触点。模型生成的代码应在隔离、限权、限时的运行环境中执行。</p>
+<h3>4.3 双层决策系统（System 1 / System 2）</h3>
+<div class="diagram twocol"><div class="node slow"><h4>System 2 · 慢速认知</h4><strong>秒级</strong><p>理解游戏规则、选择测试目标、制定策略、生成控制程序、分析异常。</p></div><div class="node fast"><h4>System 1 · 快速反应</h4><strong>毫秒级至亚秒级</strong><p>战斗操作、冷却检测、实时追踪、移动与闪避、异常中断。</p></div><small>时间尺度为设计目标，实际频率须按游戏与设备测量。</small></div>
+<p>慢速系统可继承 ARTEMIS 的 Planner 和 Operator。快速系统是新增核心模块。以「进入副本，击败 Boss，并检查奖励」为例：</p>
+<div class="diagram arch"><div class="node slow">LLM：理解任务、进入副本、制定战斗策略</div><div class="down">↓ 委托控制</div><div class="node fast">本地控制器：目标追踪 → 移动与攻击 → 技能与闪避 ↻</div><div class="down">↓ 战斗结束 / 异常事件</div><div class="node slow">LLM：分析战斗结果并检查奖励</div></div>
+<p>Flash / Pro 解决的是任务复杂度与推理质量的权衡，而 System 1 / System 2 解决的是<strong>推理频率与动作执行频率不匹配的问题</strong>。两者可以共存。</p>
+<h3>4.4 Game Skill Library：从任务记忆到可复用经验</h3>
+<p>ARTEMIS 具备单次任务历史管理，但游戏场景还需要跨任务经验积累。第一次进入 MMO 时要探索背包、自动寻路、任务领取、装备强化；下一次应复用经验，而不是重新探索。</p>
+<p>参考 <a href="https://voyager.minedojo.org/">Voyager</a> 的可执行 Skill 思路。</p>
+<div class="diagram arch"><div class="node">首次遇到未知任务</div><div class="down">↓</div><div class="node slow">LLM 探索游戏、生成策略</div><div class="down">↓</div><div class="node">执行成功 + 独立验证</div><div class="down">↓</div><div class="node fast"><b>Game Skill Library</b><small>打开背包 · 领取邮件 · 自动寻路 · 完成副本 · 技能释放 · 装备强化</small></div><div class="down">↓</div><div class="node">后续任务复用；失败时重新探索、修复并版本化</div></div>
+<table>
+<thead>
+<tr>
+<th>Skill 类型</th>
+<th>示例</th>
+<th>实现形式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>知识型</td>
+<td>装备强化规则</td>
+<td>Markdown / 结构化知识</td>
+</tr>
+<tr>
+<td>操作型</td>
+<td>打开背包、领取奖励</td>
+<td>参数化动作序列</td>
+</tr>
+<tr>
+<td>策略型</td>
+<td>战斗、寻路、自动探索</td>
+<td>可执行闭环控制器</td>
+</tr>
+</tbody>
+</table>
+<p>游戏 Skill 不应该只有 Prompt，还应包含验证过的可执行程序。例如：</p>
+<pre><code class="language-yaml">name: claim_mail_rewards
+game: game_a
+game_version: "1.2.0"
+description: 领取邮箱中所有可领取奖励
+preconditions:
+  - player_logged_in
+  - not_in_battle
+executor:
+  type: controller
+  entrypoint: controller.py
+postconditions:
+  - claimable_mail_count == 0
+fallback:
+  type: agent_exploration
+timeout_seconds: 30
+</code></pre>
+<p>这样游戏 Agent 可以减少重复探索和推理成本。这是 Harness 级经验积累，不需要修改模型参数。</p>
+<h3>4.5 Event-driven Agent Loop（事件驱动）</h3>
+<p>传统 Agent Loop 是同步的截图 → 模型推理 → 执行动作 → 截图。游戏 Agent 则建议采用异步、事件驱动架构。</p>
+<div class="diagram arch"><div class="node">实时游戏环境 ↔ 持续感知</div><div class="down">↓</div><div class="node">状态与事件总线</div><div class="down">↓</div><div class="threecol"><div class="node fast">快速控制器<small>常规状态，继续执行</small></div><div class="node slow">LLM Operator<small>未知事件，更新策略</small></div><div class="node">Checker / Oracle<small>记录断言和证据</small></div></div><small>控制器持续影响游戏状态；LLM 仅在需要时重新介入。</small></div>
+<table>
+<thead>
+<tr>
+<th>Event</th>
+<th>处理策略</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>BATTLE_STARTED</code></td>
+<td>加载战斗控制器</td>
+</tr>
+<tr>
+<td><code>BATTLE_FINISHED</code></td>
+<td>检查战斗结果</td>
+</tr>
+<tr>
+<td><code>UNKNOWN_POPUP</code></td>
+<td>唤醒 LLM 进行理解</td>
+</tr>
+<tr>
+<td><code>PLAYER_STUCK</code></td>
+<td>重新规划路线</td>
+</tr>
+<tr>
+<td><code>TASK_PROGRESS_CHANGED</code></td>
+<td>更新计划</td>
+</tr>
+<tr>
+<td><code>ASSERTION_FAILED</code></td>
+<td>记录测试失败</td>
+</tr>
+<tr>
+<td><code>GAME_CRASHED</code></td>
+<td>收集日志并终止或恢复</td>
+</tr>
+<tr>
+<td><code>CONTROLLER_TIMEOUT</code></td>
+<td>回收控制权并重新决策</td>
+</tr>
+</tbody>
+</table>
+<p>模型不需要一直盯着手机，而只需要在出现值得推理的新信息时介入。这也适合长时间稳定性测试和异常监控。</p>
+<h3>4.6 Checker：从任务是否完成到游戏是否正确</h3>
+<p><strong>一个会玩游戏的 Agent，并不等于一个会测试游戏的 Agent。</strong></p>
+<table>
+<thead>
+<tr>
+<th>普通游戏 Agent</th>
+<th>游戏 QA Agent（装备强化示例）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>找到强化按钮</td>
+<td>确认强化前状态正确</td>
+</tr>
+<tr>
+<td>点击强化</td>
+<td>检查消耗的资源数量</td>
+</tr>
+<tr>
+<td>看到强化成功</td>
+<td>检查强化等级变化</td>
+</tr>
+<tr>
+<td>任务完成</td>
+<td>检查属性变化是否符合公式</td>
+</tr>
+<tr>
+<td>—</td>
+<td>检查表现与服务端数据是否一致</td>
+</tr>
+<tr>
+<td>—</td>
+<td>检查异常情况下是否重复扣费</td>
+</tr>
+</tbody>
+</table>
+<p>因此 Checker 应升级为 Test Oracle（测试判定器）。</p>
+<table>
+<thead>
+<tr>
+<th>Oracle 类型</th>
+<th>判断依据</th>
+<th>典型场景</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>确定性 Oracle</td>
+<td>状态、公式、断言</td>
+<td>金币、装备等级、任务、奖励</td>
+</tr>
+<tr>
+<td>时序与性能 Oracle</td>
+<td>一段时间的指标及事件序列</td>
+<td>FPS、内存、加载时间、崩溃、事件顺序</td>
+</tr>
+<tr>
+<td>多模态 Oracle</td>
+<td>图片、录屏、视觉模型</td>
+<td>穿模、UI 遮挡、动画、贴图、显示异常</td>
+</tr>
+</tbody>
+</table>
+<pre><code class="language-python">before = get_game_state()
+execute_skill("enhance_equipment")
+after = get_game_state()
+
+assert after.gold == before.gold - 1000
+assert after.equipment_level == before.equipment_level + 1
+assert after.attack &gt; before.attack
+</code></pre>
+<p>可以用代码确定的业务规则，不应该让 LLM 自由判断；无法用代码定义的视觉异常，再引入多模态模型。这也与 <a href="https://arxiv.org/abs/2604.07429">GameWorld</a> 的状态可验证评测方向一致。示例断言仅用于说明，实际公式应由游戏规则提供。</p>
+<h2 id="section-5">五、ARTEMIS 原有模块应该怎么改？</h2>
+<p>不建议推倒重来。ARTEMIS 的外围工程设施很有价值，重点修改内部 Runtime。</p>
+<table>
+<thead>
+<tr>
+<th>ARTEMIS 原模块</th>
+<th>改造策略</th>
+<th>优先级</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Web UI</td>
+<td>保留，增加实时状态与控制器监控</td>
+<td>P1</td>
+</tr>
+<tr>
+<td>CLI / MCP / SDK</td>
+<td>基本保留</td>
+<td>P1</td>
+</tr>
+<tr>
+<td>Device Manager</td>
+<td>保留，增加游戏环境管理</td>
+<td>P1</td>
+</tr>
+<tr>
+<td>ADB Driver</td>
+<td>保留，扩展多点触控及持续操作</td>
+<td>P0</td>
+</tr>
+<tr>
+<td>Perception</td>
+<td>重构，支持视频流与游戏状态</td>
+<td>P0</td>
+</tr>
+<tr>
+<td>Flash Runner</td>
+<td>保留作为基线，逐步增加动作委托</td>
+<td>P0</td>
+</tr>
+<tr>
+<td>Pro Graph</td>
+<td>保留高层任务编排</td>
+<td>P1</td>
+</tr>
+<tr>
+<td>Planner</td>
+<td>增加游戏机制与测试目标理解</td>
+<td>P1</td>
+</tr>
+<tr>
+<td>Operator</td>
+<td>增加策略生成和控制权委托</td>
+<td>P0</td>
+</tr>
+<tr>
+<td>Explorer</td>
+<td>增加场景、目标及游戏规则探索</td>
+<td>P1</td>
+</tr>
+<tr>
+<td>Safety Net</td>
+<td>改造成动作约束及运行时监控</td>
+<td>P0</td>
+</tr>
+<tr>
+<td>Checker</td>
+<td>扩展为 Game Test Oracle</td>
+<td>P0</td>
+</tr>
+<tr>
+<td>Memory</td>
+<td>增加跨任务游戏经验和 Skill</td>
+<td>P1</td>
+</tr>
+<tr>
+<td>Data Engine</td>
+<td>增加游戏状态、事件、动作时间戳</td>
+<td>P0</td>
+</tr>
+<tr>
+<td>Video Analyzer</td>
+<td>保留，增加时序异常检测</td>
+<td>P1</td>
+</tr>
+</tbody>
+</table>
+<p>建议先新增独立 <code>game</code> 模块，不破坏现有 Mobile Runtime。</p>
+<pre><code class="language-text">artemis/
+├── agents/                     # 保留原有 Agent
+├── drivers/                    # 保留原有设备驱动
+├── graph/
+├── memory/
+├── data_engine/
+└── game/                       # 新增
+    ├── runtime/
+    │   ├── game_runner.py
+    │   ├── event_bus.py
+    │   ├── controller_runner.py
+    │   └── scheduler.py
+    ├── perception/
+    │   ├── frame_stream.py
+    │   ├── visual_detector.py
+    │   ├── game_ui_tree.py
+    │   └── state_fusion.py
+    ├── actions/
+    │   ├── primitives.py
+    │   ├── macros.py
+    │   ├── controllers.py
+    │   └── constraints.py
+    ├── environments/
+    │   ├── base.py
+    │   ├── android.py
+    │   ├── unity.py
+    │   └── unreal.py
+    ├── skills/
+    │   ├── registry.py
+    │   ├── executor.py
+    │   └── validator.py
+    ├── evaluation/
+    │   ├── oracle.py
+    │   ├── state_assertions.py
+    │   ├── visual_checker.py
+    │   └── benchmarks.py
+    └── trajectory/
+        ├── recorder.py
+        └── replay.py
+</code></pre>
+<pre><code class="language-bash"># 建议新增的 CLI 接口，并非 ARTEMIS 当前支持的命令
+artemis game run \
+    "进入副本，完成战斗并验证奖励" \
+    --game game_a \
+    --profile hybrid
+</code></pre>
+<p>这样既可以复用现有项目，也方便对比原始 ARTEMIS 和新 Runtime 的效果。原始源码：<a href="https://github.com/google/artemis">google/artemis</a>。</p>
+<h2 id="section-6">六、还可以借鉴哪些研究的思路？</h2>
+<h3>6.1 VISTA：让 Agent 理解陌生游戏</h3>
+<p>VISTA 的重点是视觉感知、按需检索的无损视觉记忆与长程推理。论文报告 Claude Opus 5.0 在 ARC-AGI-3 的 25 个公开游戏中全部完成，RHAE 为 100；公开数据的训练污染风险仍需注意。参考：<a href="https://arxiv.org/abs/2610.02200">VISTA 论文</a>。</p>
+<p>可为每个游戏建立持续更新的知识目录：</p>
+<pre><code class="language-text">games/
+└── game_a/
+    ├── GAME_GUIDE.md
+    ├── mechanics.yaml
+    ├── ui_map.json
+    ├── known_states.json
+    ├── skills/
+    ├── test_cases/
+    └── trajectories/
+</code></pre>
+<p>当 Agent 遇到新界面、新机制时，记录观察到的现象、推测规则、动作及结果，修订已有游戏知识。<strong>已验证事实与尚未验证的假设要分开存储</strong>，避免长期记忆积累错误。知识目录是本方案的设计建议，并非 VISTA 原始实现。</p>
+<h3>6.2 Buddy：将成功探索转化成回归测试</h3>
+<p>Buddy 验证了三个方向：陌生 3D RPG 无攻略探索、记录遇到的问题，以及将成功轨迹转化为基于分层任务网络的回归测试脚本。<a href="https://arxiv.org/abs/2611.31570">论文</a></p>
+<div class="diagram arch"><div class="node slow">AI 自主探索游戏</div><div class="down">↓</div><div class="node">收集成功轨迹、状态和断言</div><div class="down">↓</div><div class="node">生成确定性自动化测试脚本</div><div class="down">↓</div><div class="node fast">CI/CD 持续运行回归测试，尽量不消耗 LLM Token</div></div>
+<p>AI 不仅是自动化测试的执行者，还可以成为自动化测试资产的生产者。</p>
+<h3>6.3 GameDojo：不要高估通用 LLM 的实时控制能力</h3>
+<p>GameDojo 构建 120 个 Boss 战场景。其研究显示，即使暂停游戏时间，前沿通用模型的战斗能力仍有限；实时模式更具挑战。而使用游戏轨迹训练的 GameDojo-4B 展现出更好的实时表现。参考：<a href="https://arxiv.org/abs/2611.30771">GameDojo 论文</a>。</p>
+<p>即使是先进的通用 LLM，也不能保证通过 Prompt 与 Harness 工程解决所有战斗问题。复杂动作游戏最终可能需要引入专用视觉模型、行为树、模仿学习或强化学习策略。这些策略可以统一封装在 Fast System 中，不影响上层 Agent 架构。</p>
+<h2 id="section-7">七、如何建立自己的 Game Agent Benchmark？</h2>
+<p>应与 Harness 改造同步建立评测，而不是开发完成后再评测。ARTEMIS 在 AndroidWorld 的官方 99%+ 结果对游戏业务没有直接参考意义，因为任务分布完全不同。</p>
+<h3>7.1 按能力而不是游戏名称划分任务</h3>
+<table>
+<thead>
+<tr>
+<th>层级</th>
+<th>能力维度</th>
+<th>测试任务示例</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1</td>
+<td>UI 定位</td>
+<td>找到设置、背包、邮箱入口</td>
+</tr>
+<tr>
+<td>L2</td>
+<td>UI 工作流</td>
+<td>登录、装备强化、领取奖励</td>
+</tr>
+<tr>
+<td>L3</td>
+<td>游戏机制理解</td>
+<td>新手引导、选择合适装备</td>
+</tr>
+<tr>
+<td>L4</td>
+<td>空间导航</td>
+<td>到达 NPC、寻找地图目标</td>
+</tr>
+<tr>
+<td>L5</td>
+<td>实时控制</td>
+<td>战斗、闪避、移动攻击</td>
+</tr>
+<tr>
+<td>L6</td>
+<td>长程规划</td>
+<td>完成多个任务、通关副本</td>
+</tr>
+<tr>
+<td>L7</td>
+<td>异常发现</td>
+<td>数值异常、视觉异常、流程阻塞</td>
+</tr>
+<tr>
+<td>L8</td>
+<td>长时稳定性</td>
+<td>多轮重复任务、性能及崩溃监控</td>
+</tr>
+</tbody>
+</table>
+<p>未来换游戏，评测维度仍可沿用。</p>
+<h3>7.2 区分三种评测指标</h3>
+<div class="diagram threecol"><div class="node"><h4>Effectiveness · 效果</h4><p>任务成功率<br/>子目标完成率<br/>Bug 检出率<br/>误报率<br/>场景覆盖率</p></div><div class="node"><h4>Efficiency · 效率</h4><p>任务总耗时<br/>P50/P90 动作延迟<br/>Token 消耗<br/>LLM 调用次数<br/>单任务成本</p></div><div class="node"><h4>Reliability · 可靠性</h4><p>动作执行准确率<br/>异常恢复率<br/>重复实验一致性<br/>错误完成判断率<br/>轨迹复现率</p></div></div>
+<p>动作延迟应从画面采集时间开始，到动作真正执行为止，而不仅是 LLM API 响应时间。</p>
+<h3>7.3 隔离 Harness 的真实收益</h3>
+<p>固定模型、游戏版本、初始状态和任务集合，逐步增加改造内容。</p>
+<table>
+<thead>
+<tr>
+<th>实验组</th>
+<th>Harness 配置</th>
+<th>验证目的</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td>原始 ARTEMIS Flash</td>
+<td>基线</td>
+</tr>
+<tr>
+<td>B</td>
+<td>原始 ARTEMIS Pro</td>
+<td>复杂工作流基线</td>
+</tr>
+<tr>
+<td>C</td>
+<td>A + 游戏感知增强</td>
+<td>感知能力收益</td>
+</tr>
+<tr>
+<td>D</td>
+<td>C + 批量动作执行</td>
+<td>动作空间收益</td>
+</tr>
+<tr>
+<td>E</td>
+<td>D + 闭环控制器</td>
+<td>实时执行收益</td>
+</tr>
+<tr>
+<td>F</td>
+<td>E + Skill Library</td>
+<td>经验复用收益</td>
+</tr>
+</tbody>
+</table>
+<p>第一阶段可以先选 10–20 个内部典型任务，每个任务重复 3–5 次。这是建议的小规模工程实验，不是具备充分统计效力的最终 Benchmark。Skill Library 的测试应区分首次探索和热启动复用。</p>
+<p>尤其建议同时测试暂停环境（若测试包允许）和正常实时环境，以区分模型不理解游戏，还是理解了但来不及执行。</p>
+<h2 id="section-8">八、项目演进路线</h2>
+<div class="roadmap">
+<div><b>Phase 0 · 建立原始 ARTEMIS 基线</b><p>固定游戏、任务、模型；统计失败原因，拆分感知、定位、操作、决策、时序和验证问题。</p><small>交付：内部 Game Agent Benchmark v0.1</small></div>
+<div><b>Phase 1 · 游戏 UI 自动化增强</b><p>加入游戏 UI Tree、OCR、图像定位、状态读取和精准动作执行，优先提高菜单、任务、背包等业务场景成功率。</p><small>交付：可靠的游戏功能测试 Agent</small></div>
+<div><b>Phase 2 · Hybrid Runtime</b><p>实现 Macro、Controller Runner、事件驱动和高低频决策分离。</p><small>交付：具备实时游戏控制能力的 Harness</small></div>
+<div><b>Phase 3 · 游戏知识与 Skill 沉淀</b><p>支持跨任务复用、成功经验沉淀、控制器验证以及自动化脚本生成。</p><small>交付：具有经验积累能力的游戏 Agent</small></div>
+<div><b>Phase 4 · 完整 Game QA Agent</b><p>增加测试 Oracle、自动探索、Bug 发现、异常复现、报告生成及 CI/CD 集成。基础 Oracle 应从 Phase 0 开始搭建。</p><small>交付：独立的游戏 AI 测试平台</small></div>
+<div><b>Phase 5 · 数据驱动的能力优化（可选）</b><p>基于真实游戏执行轨迹训练专用策略模型，探索模仿学习、SFT 和强化学习。</p><small>交付：Harness + 专用游戏模型</small></div>
+</div>
+<h2 id="section-9">九、最终是不是在构建游戏 RL Environment？</h2>
+<p>游戏天然具备状态、动作、状态转移和可验证结果。如果补齐环境重置、固定随机种子、轨迹记录和标准化接口，就可以形成反复运行、反复评测的交互环境。</p>
+<div class="diagram arch"><div class="node slow">Game Agent Harness</div><div class="down">↕ Action / Observation</div><div class="node fast">Game Environment<small>状态转移 / 游戏规则</small></div><div class="down">↓</div><div class="twocol"><div class="node">Trajectory<small>状态—动作—结果</small></div><div class="node">Test Oracle / Reward<small>可验证反馈信号</small></div></div><div class="down">↓</div><div class="node">评测 · 经验积累 · 策略优化 · 模型训练</div></div>
+<p>但对 QA 场景，Reward 的设计需要特别注意。<strong>游戏 Agent 的目标是赢得游戏，而测试 Agent 的目标是发现游戏问题。</strong> 单纯使用胜率、通关率作为奖励，可能让 Agent 反复走最安全、最熟悉的路径，反而降低测试覆盖率。</p>
+<p>QA Agent 更应该优化新状态覆盖率、新路径覆盖率、有效 Bug 发现率、异常复现率和测试成本。Test Oracle 和 Trajectory 系统是未来 Harness 自动迭代和专用模型训练的共同基础设施。具备这些基础设施不等于已经实现 RL 训练。</p>
+<h2 id="section-10">十、最终建议</h2>
+<div class="quote">Game Agent Harness：面向游戏理解、实时交互、自主探索、自动化测试和持续经验积累的独立 Agent Runtime。</div>
+<p>而不是简单地将 ARTEMIS 改造成能够玩手游的 GUI Agent。</p>
+<div class="diagram"><h4>核心方向优先级（建议，未结合内部测试）</h4><div class="barrow"><span>游戏感知与状态获取</span><div class="track"><i class="accent" style="width:100%"></i></div><b>P0</b></div><div class="barrow"><span>游戏动作空间与执行器</span><div class="track"><i class="accent" style="width:100%"></i></div><b>P0</b></div><div class="barrow"><span>Test Oracle 与评测</span><div class="track"><i class="accent" style="width:100%"></i></div><b>P0</b></div><div class="barrow"><span>实时闭环控制器</span><div class="track"><i style="width:80%"></i></div><b>高</b></div><div class="barrow"><span>跨任务 Skill 积累</span><div class="track"><i style="width:80%"></i></div><b>高</b></div><div class="barrow"><span>多 Agent 复杂编排</span><div class="track"><i style="width:40%"></i></div><b>低</b></div><div class="barrow"><span>自研专用大模型</span><div class="track"><i style="width:20%"></i></div><b>后置</b></div></div>
+<p>最值得立即阅读的三个工作：</p>
+<ul>
+<li><a href="https://github.com/google/artemis">ARTEMIS</a>：学习完整 Harness 的工程基础设施。</li>
+<li><a href="https://arxiv.org/abs/2611.28202">AutoPILOT</a>：学习游戏专用的实时决策和执行架构。</li>
+<li><a href="https://arxiv.org/abs/2611.31570">Buddy</a>：学习如何将游戏 Agent 转化成具有业务价值的 QA 系统。</li>
+</ul>
+<p>三者结合可以形成一套有潜力的技术路线。但仍不建议直接确定最终改造方案：假如内部测试的失败集中在 UI 定位和游戏机制理解，优先开发实时控制器可能反而不是最高收益选择。</p>
+<p><strong>应先通过内部评测定位能力瓶颈，再决定 Harness 的改造重点，而不是先设计一套复杂架构，再寻找它能解决的问题。</strong></p>
+<div class="notice"><b>保存版说明</b>：本 HTML 对原对话进行了排版重组，图表以本地 HTML/CSS 重绘；论文链接及关键摘要重新核对。未逐项复核原回答中的详细成本、模型分项成绩和全部项目主页，因此以论文报告的核心数据和可核实结论为主，不将建议性接口当成现有实现。内部评测报告仍未读取。</div>
+<footer>ARTEMIS Game Agent Harness · 技术讨论保存版。HTML/CSS 单文件，可离线阅读；外部研究链接需要网络。</footer></main></div></body></html>
