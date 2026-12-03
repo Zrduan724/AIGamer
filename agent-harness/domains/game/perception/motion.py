@@ -58,10 +58,10 @@ class MotionStateEstimator:
     def __init__(
         self,
         *,
-        min_displacement_px: float = 2.5,
+        min_displacement_px: float = 2.0,
         min_tracked_points: int = 12,
         dark_overlay_ratio: float = 0.78,
-        stuck_threshold: int = 2,
+        stuck_threshold: int = 3,
     ) -> None:
         self.min_displacement_px = min_displacement_px
         self.min_tracked_points = min_tracked_points
@@ -173,8 +173,11 @@ class MotionStateEstimator:
                         dx = float(med[0])
                         dy = float(med[1])
                         disp = float(np.hypot(dx, dy))
+                        # Scale displacement threshold with image width (reference width=900px)
+                        width_scale = max(0.35, gray.shape[1] / 900.0)
+                        eff_min_disp = self.min_displacement_px * width_scale
                         # Guard against full-screen scene cuts (absurd jump > 120px in one step)
-                        moved = self.min_displacement_px <= disp <= 120.0
+                        moved = eff_min_disp <= disp <= (150.0 * width_scale)
 
         if not popup_hit:
             h, w = gray.shape[:2]

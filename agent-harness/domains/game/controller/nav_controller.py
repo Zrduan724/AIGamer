@@ -101,11 +101,17 @@ class NavigationController(SubLoopExecutor):
         self._monitor_task: asyncio.Task[None] | None = None
         self._popup_interrupted_reason: str | None = None
         self._latest_motion: MotionStateSnapshot = MotionStateSnapshot()
+        self._ever_seen_target: bool = False
+        self._min_box_dist_seen: float = 1.0
+        self._stalled_decision_steps: int = 0
 
     def start_background_guard(self) -> None:
-        """Start joystick motor loop and a lightweight 12 Hz local motion/popup watcher."""
+        """Start joystick motor loop and lightweight local motion/popup watcher."""
         self.joystick.start()
         self._popup_interrupted_reason = None
+        self._ever_seen_target = False
+        self._min_box_dist_seen = 1.0
+        self._stalled_decision_steps = 0
         self.motion_estimator.reset()
         if self._monitor_task is None or self._monitor_task.done():
             self._monitor_task = asyncio.create_task(self._local_guard_loop())
@@ -123,23 +129,41 @@ class NavigationController(SubLoopExecutor):
             self.joystick.shutdown()
 
     async def _local_guard_loop(self) -> None:
-        """Fast local loop (~10 Hz): updates MotionStateEstimator and brakes on sudden popups."""
-        prev_t = time.monotonic()
+        """
+        Dual-cadence local guard:
+        - Every 80 ms (~12.5 Hz): check modal popup dimmer/banner for instant joystick stop
+        - Every 240 ms (~4 Hz): compute Lucas-Kanade background motion to avoid noisy sub-pixel stuck flags
+        """
+        prev_motion_t = time.monotonic()
+        tick = 0
         while True:
-            await asyncio.sleep(0.10)
+            await asyncio.sleep(0.08)
             frame = self.scrcpy_client.get_latest_frame(copy=True)
             if frame is None:
                 continue
-            now = time.monotonic()
-            dt_ms = max(20, int((now - prev_t) * 1000))
-            prev_t = now
-            me, snap = self.motion_estimator.update(
-                frame.bgr, active_direction=self._last_direction, dt_ms=dt_ms
-            )
-            self._latest_motion = snap
-            if me.popup_interrupt:
+            tick += 1
+            # Fast popup-only check on every 80ms tick
+            import cv2
+
+            gray = cv2.cvtColor(frame.bgr, cv2.COLOR_BGR2GRAY)
+            pop_hit, pop_reason, _ = self.motion_estimator._detect_modal_popup(frame.bgr, gray)
+            if pop_hit:
                 self.joystick.stop()
-                self._popup_interrupted_reason = me.popup_reason
+                self._popup_interrupted_reason = pop_reason
+                continue
+
+            # Run full optical-flow motion estimation every ~240ms (3 ticks)
+            if tick % 3 == 0:
+                now = time.monotonic()
+                dt_ms = max(100, int((now - prev_motion_t) * 1000))
+                prev_motion_t = now
+                me, snap = self.motion_estimator.update(
+                    frame.bgr, active_direction=self._last_direction, dt_ms=dt_ms
+                )
+                self._latest_motion = snap
+                if me.popup_interrupt:
+                    self.joystick.stop()
+                    self._popup_interrupted_reason = me.popup_reason
 
     @staticmethod
     def _angle_from_center(cx: float, cy: float, avatar_center: tuple[float, float] = (0.50, 0.50)) -> tuple[float, float]:
@@ -276,7 +300,15 @@ class NavigationController(SubLoopExecutor):
 
         angle, strength, box_dist, steer_note = self._resolve_steering(decision, motion_snap)
 
-        # Check arrival via Jev Noul or close Box distance
+        if decision.target_visible_prob >= 0.70:
+            self._ever_seen_target = True
+        if box_dist is not None:
+            self._min_box_dist_seen = min(self._min_box_dist_seen, box_dist)
+
+        # Check arrival via:
+        # 1) Jev Noul reached_target,
+        # 2) Box distance within arrival threshold,
+        # 3) Target was approached closely and has now vanished (auto-collected pickup!)
         reached_by_noul = (
             decision.target_visible_prob >= 0.60
             and decision.reached_target_prob >= self.nav_goal.reached_prob_threshold
@@ -284,11 +316,17 @@ class NavigationController(SubLoopExecutor):
         reached_by_box = (
             box_dist is not None and box_dist <= self.nav_goal.arrival_distance_norm
         )
-        if reached_by_noul or reached_by_box:
+        collected_and_gone = (
+            self._ever_seen_target
+            and self._min_box_dist_seen <= 0.24
+            and decision.target_visible_prob <= 0.25
+        )
+        if reached_by_noul or reached_by_box or collected_and_gone:
             self.joystick.stop()
             reason = (
-                f"arrived(reached_prob={decision.reached_target_prob:.2f}, "
-                f"box_dist={box_dist if box_dist is not None else -1:.3f})"
+                f"collected_and_disappeared(min_dist={self._min_box_dist_seen:.3f},vis={decision.target_visible_prob:.2f})"
+                if collected_and_gone
+                else f"arrived(reached_prob={decision.reached_target_prob:.2f}, box_dist={box_dist if box_dist is not None else -1:.3f})"
             )
             self._record(step_index, decision, None, 0.0, box_dist, motion_snap, "done", reason)
             return SubLoopStepOutcome(
@@ -311,9 +349,25 @@ class NavigationController(SubLoopExecutor):
                 summary=f"Step {step_index}: Jev requested escalation",
             )
 
-        if motion_snap.consecutive_stuck_count >= self.nav_goal.max_consecutive_stuck:
+        # Only count a stalled decision step when movement is false AND Jev did not steer to a fresh direction
+        if (
+            self._last_direction is not None
+            and not motion_snap.movement_detected
+            and decision.direction == self._last_direction
+        ):
+            self._stalled_decision_steps += 1
+        elif motion_snap.movement_detected or decision.direction != self._last_direction:
+            self._stalled_decision_steps = 0
+
+        if (
+            self._stalled_decision_steps >= self.nav_goal.max_consecutive_stuck
+            or len(motion_snap.blocked_directions) >= 4
+        ):
             self.joystick.stop()
-            reason = f"stuck_limit_reached(stuck={motion_snap.consecutive_stuck_count}, blocked={motion_snap.blocked_directions})"
+            reason = (
+                f"stuck_limit_reached(stalled_steps={self._stalled_decision_steps}, "
+                f"blocked={motion_snap.blocked_directions})"
+            )
             self._record(step_index, decision, None, 0.0, box_dist, motion_snap, "escalate", reason)
             return SubLoopStepOutcome(
                 status="escalate",
