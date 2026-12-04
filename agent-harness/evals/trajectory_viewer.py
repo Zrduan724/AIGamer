@@ -87,16 +87,41 @@ def extract_trajectory(trace_data: dict[str, Any]) -> tuple[list[TrajectorySegme
         parent_id = str(ev.get("parent_span_id") or "")
 
         if et == "model.completed":
+            thinking_txt = str(pl.get("thinking") or "")
+            full_text = str(pl.get("text") if pl.get("text") is not None else pl.get("text_preview") or "")
+            tc_details = pl.get("tool_call_details") or []
             wall_rows.append(
                 {
                     "rel_s": round(rel_s, 2),
                     "kind": "S2",
+                    "step": pl.get("step", "?"),
+                    "model": str(pl.get("model") or ""),
                     "label": f"S2 Step {pl.get('step', '?')} ({pl.get('model', '')})",
                     "duration_ms": int(pl.get("duration_ms") or 0),
-                    "detail": f"tools={pl.get('tool_calls', [])} | in={pl.get('input_tokens', 0)} cached={pl.get('cached_input_tokens', 0)} out={pl.get('output_tokens', 0)}",
+                    "detail": (
+                        f"tools={pl.get('tool_calls', [])} | "
+                        f"in={pl.get('input_tokens', 0)} cached={pl.get('cached_input_tokens', 0)} "
+                        f"out={pl.get('output_tokens', 0)}"
+                        + (f" | stop={pl.get('stop_reason')}" if pl.get("stop_reason") else "")
+                    ),
+                    "thinking": thinking_txt,
+                    "text": full_text,
+                    "tool_call_details": tc_details,
                     "ok": True,
                 }
             )
+        elif et == "tool.started":
+            # Backfill tool arguments onto the most recent S2 row when reading legacy traces without tool_call_details
+            if wall_rows and wall_rows[-1]["kind"] == "S2":
+                existing = wall_rows[-1].get("tool_call_details") or []
+                if not existing or not any(
+                    c.get("name") == pl.get("tool") and c.get("arguments") == pl.get("arguments")
+                    for c in existing
+                ):
+                    if not pl.get("_from_model"):
+                        wall_rows[-1].setdefault("_fallback_calls", []).append(
+                            {"name": str(pl.get("tool", "")), "arguments": pl.get("arguments") or {}}
+                        )
         elif et == "tool.completed":
             wall_rows.append(
                 {
@@ -456,6 +481,7 @@ def render_trajectory_html(trace_json_path: Path | str, output_html: Path | str 
         )
 
     wall_rows_html = []
+    s2_cards_html = []
     for row in wall_rows:
         cls = "s2" if row["kind"] == "S2" else ("ok" if row["ok"] else "warn")
         wall_rows_html.append(
@@ -464,9 +490,42 @@ def render_trajectory_html(trace_json_path: Path | str, output_html: Path | str 
             f"<td><span class='pill {cls}'>{html.escape(row['kind'])}</span></td>"
             f"<td>{html.escape(row['label'])}</td>"
             f"<td><b>{row['duration_ms']}ms</b></td>"
-            f"<td class='muted'>{html.escape(row['detail'][:120])}</td>"
+            f"<td class='muted'>{html.escape(row['detail'][:140])}</td>"
             f"</tr>"
         )
+        if row["kind"] == "S2":
+            thinking_txt = row.get("thinking") or ""
+            full_text = row.get("text") or ""
+            tc_list = row.get("tool_call_details") or row.get("_fallback_calls") or []
+            blocks: list[str] = []
+            if thinking_txt:
+                blocks.append(
+                    "<div class='s2-sub'><div class='s2-sub-title'>Thinking（原生思考链）</div>"
+                    f"<pre class='s2-pre think'>{html.escape(thinking_txt)}</pre></div>"
+                )
+            if full_text:
+                blocks.append(
+                    "<div class='s2-sub'><div class='s2-sub-title'>Model Output（模型输出 / 决策理由）</div>"
+                    f"<pre class='s2-pre'>{html.escape(full_text)}</pre></div>"
+                )
+            if tc_list:
+                tc_json = json.dumps(tc_list, ensure_ascii=False, indent=2)
+                blocks.append(
+                    "<div class='s2-sub'><div class='s2-sub-title'>Tool Calls &amp; Arguments（工具调用参数）</div>"
+                    f"<pre class='s2-pre code'>{html.escape(tc_json)}</pre></div>"
+                )
+            if not blocks:
+                blocks.append("<div class='muted'>本轮无可见文本或工具调用参数记录。</div>")
+            preview_txt = (full_text or thinking_txt).replace("\n", " ")[:90]
+            preview_span = f" · <span class='muted'>{html.escape(preview_txt)}</span>" if preview_txt else ""
+            s2_cards_html.append(
+                f"<details class='s2-card' open>"
+                f"<summary><span class='pill s2'>S2 Step {html.escape(str(row.get('step', '?')))}</span> "
+                f"<b>+{row['rel_s']:.2f}s</b> · {row['duration_ms']}ms · "
+                f"<span class='muted'>{html.escape(row['detail'][:110])}</span>{preview_span}</summary>"
+                f"<div class='s2-body'>{''.join(blocks)}</div>"
+                f"</details>"
+            )
 
     step_rows_html = []
     for p in step_pts[:180]:
@@ -519,6 +578,15 @@ td{{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}}
 .pill.s2{{background:#ede9fe;color:#6d28d9}}
 code{{font:12px Consolas,monospace;background:#edf3f9;color:var(--blue);padding:1px 5px;border-radius:4px}}
 .scroll{{max-height:360px;overflow:auto}}
+.s2-list{{display:grid;gap:10px}}
+.s2-card{{border:1px solid var(--line);border-radius:10px;background:#fafbfd;padding:10px 14px}}
+.s2-card summary{{cursor:pointer;font-size:13px;line-height:1.5;list-style:none}}
+.s2-card summary::-webkit-details-marker{{display:none}}
+.s2-body{{margin-top:10px;display:grid;gap:8px}}
+.s2-sub-title{{font-size:11.5px;font-weight:700;color:#41546b;margin-bottom:4px}}
+.s2-pre{{margin:0;white-space:pre-wrap;word-break:break-word;background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:12.5px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;max-height:260px;overflow:auto}}
+.s2-pre.think{{background:#fefce8;border-color:#fde68a;color:#713f12}}
+.s2-pre.code{{background:#0f172a;border-color:#1e293b;color:#e2e8f0;font:12px/1.5 Consolas,monospace}}
 @media(max-width:900px){{.kpis{{grid-template-columns:repeat(2,1fr)}}.charts{{grid-template-columns:1fr}}}}
 </style>
 </head>
@@ -562,7 +630,14 @@ code{{font:12px Consolas,monospace;background:#edf3f9;color:var(--blue);padding:
   </section>
 
   <section>
-    <h2>4. System Two 与工具墙钟时间线（Wall-Clock Breakdown）</h2>
+    <h2>4. System Two 完整思考、模型输出与工具参数（Reasoning &amp; Tool Calls）</h2>
+    <div class="s2-list">
+      {''.join(s2_cards_html) or '<div class="muted">无 System Two 推理记录</div>'}
+    </div>
+  </section>
+
+  <section>
+    <h2>5. System Two 与工具墙钟时间线（Wall-Clock Breakdown）</h2>
     <div class="scroll">
       <table>
         <thead><tr><th>时间点</th><th>层级</th><th>模块 / 工具</th><th>耗时</th><th>详情</th></tr></thead>
@@ -572,7 +647,7 @@ code{{font:12px Consolas,monospace;background:#edf3f9;color:var(--blue);padding:
   </section>
 
   <section>
-    <h2>5. 细粒度 SubLoop 单步轨迹明细（前 180 步）</h2>
+    <h2>6. 细粒度 SubLoop 单步轨迹明细（前 180 步）</h2>
     <div class="scroll">
       <table>
         <thead><tr><th>步号</th><th>时间</th><th>动作</th><th>角度(°)</th><th>(dx, dy)</th><th>位移</th><th>目标距</th><th>积分位置</th><th>原因</th></tr></thead>

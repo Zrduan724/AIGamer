@@ -35,7 +35,17 @@ def test_extract_and_render_trajectory_with_dx_dy_and_angle_fallback(tmp_path: P
                     "input_tokens": 1200,
                     "cached_input_tokens": 900,
                     "output_tokens": 80,
+                    "stop_reason": "tool_use",
+                    "thinking": "Doorway is to the east at x=0.70.",
+                    "text": "先向东走出病房门洞进入主走廊。",
                     "tool_calls": ["run_navigation_controller"],
+                    "tool_call_details": [
+                        {
+                            "id": "tc_1",
+                            "name": "run_navigation_controller",
+                            "arguments": {"mode": "walk_to_point", "target_x_norm": 0.70, "target_y_norm": 0.50},
+                        }
+                    ],
                 },
             },
             {
@@ -168,3 +178,6 @@ def test_extract_and_render_trajectory_with_dx_dy_and_angle_fallback(tmp_path: P
     assert "<polyline" in html_text
     assert "START" in html_text and "END" in html_text
     assert "0.142" in html_text
+    assert "Doorway is to the east at x=0.70." in html_text
+    assert "先向东走出病房门洞进入主走廊。" in html_text
+    assert "target_x_norm" in html_text

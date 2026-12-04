@@ -60,3 +60,35 @@ def test_anthropic_payload_builds_multimodal_tool_results_and_cache(tmp_path: Pa
     img_blocks = [c for c in tr_block["content"] if c["type"] == "image"]
     assert len(img_blocks) == 1
     assert img_blocks[0]["source"]["media_type"] == "image/jpeg"
+
+
+def test_anthropic_adapter_parses_thinking_text_and_tool_calls() -> None:
+    import asyncio
+
+    adapter = AnthropicMessagesAdapter(
+        model="gemini-3.8-flash",
+        api_key="test-key",
+        base_url="https://example.com/anthropic",
+    )
+    adapter._post_sync = lambda payload: {  # type: ignore[method-assign]
+        "model": "gemini-3.8-flash",
+        "stop_reason": "tool_use",
+        "content": [
+            {"type": "thinking", "thinking": "Coin pile is at (0.62, 0.44), doorway is clear."},
+            {"type": "text", "text": "看到走廊右侧有一堆铜币，直接直线走过去收取。"},
+            {
+                "type": "tool_use",
+                "id": "call_99",
+                "name": "run_navigation_controller",
+                "input": {"mode": "walk_to_point", "target_x_norm": 0.62, "target_y_norm": 0.44},
+            },
+        ],
+        "usage": {"input_tokens": 500, "output_tokens": 120, "cache_read_input_tokens": 300},
+    }
+
+    resp = asyncio.run(adapter.generate([Message.user("Collect coins")]))
+    assert resp.thinking == "Coin pile is at (0.62, 0.44), doorway is clear."
+    assert "走廊右侧有一堆铜币" in resp.text
+    assert resp.stop_reason == "tool_use"
+    assert len(resp.tool_calls) == 1
+    assert resp.tool_calls[0].arguments["target_x_norm"] == 0.62

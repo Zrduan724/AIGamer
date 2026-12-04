@@ -58,14 +58,19 @@ class Session(BaseModel):
         return self._append("user", Message.user(text, image_refs=image_refs))
 
     def append_model_response(self, response: ModelResponse) -> SessionEvent:
+        meta: dict[str, Any] = {
+            "model_name": response.model_name,
+            "latency_ms": response.latency_ms,
+            "usage": response.usage.__dict__,
+        }
+        if response.thinking:
+            meta["thinking"] = response.thinking
+        if response.stop_reason:
+            meta["stop_reason"] = response.stop_reason
         return self._append(
             "assistant",
             Message.assistant(text=response.text, tool_calls=response.tool_calls),
-            metadata={
-                "model_name": response.model_name,
-                "latency_ms": response.latency_ms,
-                "usage": response.usage.__dict__,
-            },
+            metadata=meta,
         )
 
     def append_tool_result(

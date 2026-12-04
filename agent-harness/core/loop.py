@@ -97,7 +97,14 @@ async def run_agent(
                     output_tokens=response.usage.output_tokens,
                     cached_input_tokens=response.usage.cached_input_tokens,
                     cost_usd=response.usage.cost_usd,
+                    stop_reason=response.stop_reason,
                     tool_calls=[c.name for c in response.tool_calls],
+                    tool_call_details=[
+                        {"id": c.id, "name": c.name, "arguments": c.arguments}
+                        for c in response.tool_calls
+                    ],
+                    thinking=response.thinking,
+                    text=response.text,
                     text_preview=response.text[:160],
                 )
 

@@ -243,12 +243,17 @@ class AnthropicMessagesAdapter(ModelAdapter):
         latency_ms = max(1, int((time.monotonic() - t0) * 1000))
 
         text_parts: list[str] = []
+        thinking_parts: list[str] = []
         tool_calls: list[ToolCallRequest] = []
         for blk in raw.get("content") or []:
             if not isinstance(blk, dict):
                 continue
             btype = blk.get("type")
-            if btype == "text" and blk.get("text"):
+            if btype == "thinking":
+                thought = blk.get("thinking") or blk.get("text")
+                if thought:
+                    thinking_parts.append(str(thought))
+            elif btype == "text" and blk.get("text"):
                 text_parts.append(str(blk["text"]))
             elif btype == "tool_use":
                 tool_calls.append(
@@ -267,6 +272,8 @@ class AnthropicMessagesAdapter(ModelAdapter):
         return ModelResponse(
             model_name=str(raw.get("model") or self.name),
             text="\n".join(text_parts),
+            thinking="\n".join(thinking_parts),
+            stop_reason=str(raw.get("stop_reason") or ""),
             tool_calls=tool_calls,
             usage=TokenUsage(
                 input_tokens=in_tok,

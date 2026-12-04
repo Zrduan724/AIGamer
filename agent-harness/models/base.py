@@ -98,6 +98,8 @@ class Message(BaseModel):
 class ModelResponse(BaseModel):
     model_name: str
     text: str = ""
+    thinking: str = ""
+    stop_reason: str = ""
     tool_calls: list[ToolCallRequest] = Field(default_factory=list)
     usage: TokenUsage = Field(default_factory=TokenUsage)
     latency_ms: int = 0

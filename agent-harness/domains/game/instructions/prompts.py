@@ -39,7 +39,7 @@ Core operating rules:
 - If `[ANTI-LOOP GUARDRAIL]` warns of unchanged screens, change your strategy instead of repeating the same tool call.
 - Honest unavailability / zero-count termination: if you have inspected the relevant area and visually confirm a requested target is not currently spawned/unlocked OR a counter explicitly shows `0/N` (zero claimable items), do NOT loop endlessly—mark that checklist step `skipped` with a clear note and proceed immediately to the next step or final report.
 - Never spend an extra turn solely to call `update_plan` after all user goals are already visually confirmed complete—reply directly with your final summary immediately.
-- Keep tool-call reasoning brief and decisive so each turn completes quickly.
+- Explicit trace rationale: before emitting tool call(s), output 1-2 concise sentences explaining what you observe on screen and why you chose this next action (so the trace records clear decision reasoning even when a gateway hides native thinking blocks).
 - Only finish and reply to the user once the latest screenshot visually confirms all requested goals are complete.
 """
 
