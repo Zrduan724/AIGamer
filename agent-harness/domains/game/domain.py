@@ -95,7 +95,7 @@ def create_live_autonomous_game_domain(
     - Profile-driven scene observer (`observe_screen`), explicit checklist (`update_plan`), and atomic fallbacks
     """
     active_profile = load_game_profile(profile)
-    sash = sash_manager or SashMemoryManager(max_upper_milestones=3, max_lower_frames=2)
+    sash = sash_manager or SashMemoryManager(max_upper_milestones=6, max_lower_frames=4)
     topo = topology_memory or SemanticTopologyMemory(profile=active_profile)
 
     tools = [

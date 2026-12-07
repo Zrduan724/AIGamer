@@ -193,32 +193,137 @@ class _ScriptedSystemTwoModel(ModelAdapter):
 
 
 def test_sash_upper_lower_and_anti_loop_guardrail() -> None:
+    import cv2
+
     sash = SashMemoryManager(max_upper_milestones=3, max_lower_frames=1)
     state: dict[str, Any] = {}
 
-    # Promote 4 milestones -> #1 (initial) is preserved, #2 slides out, #3 & #4 retained
+    # Build distinct synthetic frames so diversity-aware eviction can distinguish them
+    f_init = np.full((120, 80, 3), 40, dtype=np.uint8)
+    f_scene = np.full((120, 80, 3), 140, dtype=np.uint8)
+    f_err1 = np.full((120, 80, 3), 210, dtype=np.uint8)
+    f_err2 = np.full((120, 80, 3), 212, dtype=np.uint8)  # nearly identical duplicate error
+
+    # Promote initial, scene_change, and two identical escalations -> duplicate escalation deduplicates,
+    # keeping initial (#1) and scene_change (#2) alive instead of letting duplicate errors wipe out map anchors!
     sash.promote_milestone(
-        state, stage="init", scene="town_overworld", trigger="initial", summary="init", screenshot_ref="blobs/m1.jpg", current_event_count=1, sawtooth_reset=False
+        state, stage="init", scene="town_overworld", trigger="initial", summary="init", screenshot_ref="blobs/m1.jpg", current_event_count=1, sawtooth_reset=False, frame_or_bytes=f_init
     )
     sash.promote_milestone(
-        state, stage="enter", scene="clinic_indoor", trigger="scene_change", summary="entered", screenshot_ref="blobs/m2.jpg", current_event_count=3
+        state, stage="enter", scene="clinic_indoor", trigger="scene_change", summary="entered", screenshot_ref="blobs/m2.jpg", current_event_count=3, frame_or_bytes=f_scene
     )
     sash.promote_milestone(
-        state, stage="collect", scene="clinic_indoor", trigger="stage_done", summary="collected", screenshot_ref="blobs/m3.jpg", current_event_count=5
+        state, stage="stuck1", scene="clinic_indoor", trigger="escalation", summary="stuck1", screenshot_ref="blobs/m3.jpg", current_event_count=5, sawtooth_reset=False, frame_or_bytes=f_err1
     )
     sash.promote_milestone(
-        state, stage="back", scene="town_overworld", trigger="scene_change", summary="returned", screenshot_ref="blobs/m4.jpg", current_event_count=7
+        state, stage="stuck2", scene="clinic_indoor", trigger="escalation", summary="stuck2", screenshot_ref="blobs/m4.jpg", current_event_count=7, sawtooth_reset=False, frame_or_bytes=f_err2
     )
 
     ws = sash.get_state(state)
-    assert [m.milestone_id for m in ws.milestones] == [1, 3, 4]
+    assert [m.milestone_id for m in ws.milestones] == [1, 2, 4]
 
-    # Anti-loop guardrail triggers after 2 unchanged frames
-    same_bytes = b"identical-frame-bytes"
-    assert sash.record_turn_feedback(state, action_signature="gui:tap", frame_bytes=same_bytes) == ""
-    assert sash.record_turn_feedback(state, action_signature="gui:tap", frame_bytes=same_bytes) == ""
-    warn = sash.record_turn_feedback(state, action_signature="gui:tap", frame_bytes=same_bytes)
-    assert "consecutive turns with unchanged screen" in warn
+    # Perceptual anti-loop guardrail ignores minor HUD countdown flicker (1-pixel change) and catches stagnation!
+    frame_a = np.full((200, 120, 3), 90, dtype=np.uint8)
+    cv2.rectangle(frame_a, (20, 40), (100, 150), (180, 140, 80), -1)
+    frame_b = frame_a.copy()
+    frame_b[5:15, 5:25] = 240  # simulated HUD countdown digit tick
+    ok1, buf_a = cv2.imencode(".jpg", frame_a)
+    ok2, buf_b = cv2.imencode(".jpg", frame_b)
+    assert ok1 and ok2
+
+    assert sash.record_turn_feedback(state, action_signature="tap:0.20:0.86", frame_bytes=buf_a.tobytes()) == ""
+    assert sash.record_turn_feedback(state, action_signature="tap:0.21:0.86", frame_bytes=buf_b.tobytes()) == ""
+    warn = sash.record_turn_feedback(state, action_signature="tap:0.20:0.86", frame_bytes=buf_a.tobytes())
+    assert "visually stagnant turns" in warn
+
+
+def test_sash_layout_puts_working_tail_at_end_and_slices_sawtooth_segment(tmp_path: Path) -> None:
+    from models.llm.anthropic_adapter import AnthropicMessagesAdapter
+
+    sash = SashMemoryManager(max_upper_milestones=4, max_lower_frames=2)
+    sess = Session(domain="game_live", task="Unlock herb kitchen")
+    sess.add_user_message("Unlock herb kitchen")
+    sess.append_model_response(
+        ModelResponse(
+            model_name="deepseek-v4-flash",
+            tool_calls=[ToolCallRequest(id="c1", name="tap_ui", arguments={"x_norm": 0.5, "y_norm": 0.5})],
+        )
+    )
+    from tools.schema import ToolResult
+    sess.append_tool_result("c1", "tap_ui", ToolResult(ok=True, output="old step", image_refs=["blobs/old.jpg"]))
+    # Meeting Rail sawtooth reset at index 3
+    sash.promote_milestone(
+        sess.state,
+        stage="scene1",
+        scene="clinic_indoor",
+        trigger="scene_change",
+        summary="Entered clinic",
+        screenshot_ref="blobs/m1.jpg",
+        current_event_count=len(sess.events),
+        sawtooth_reset=True,
+    )
+    sess.append_model_response(
+        ModelResponse(
+            model_name="deepseek-v4-flash",
+            tool_calls=[ToolCallRequest(id="c2", name="observe_screen", arguments={})],
+        )
+    )
+    sess.append_tool_result("c2", "observe_screen", ToolResult(ok=True, output="new step", image_refs=["blobs/new.jpg"]))
+
+    ctx_engine = ContextEngine(
+        system_prompt="STATIC_SYSTEM_PROMPT",
+        config=ContextConfig(max_image_frames=16, compact_threshold_messages=1000),
+        transforms=[SashContextTransform(sash_manager=sash, topology_lookup=lambda sc, t: f"TOPO:{sc}")],
+    )
+    projected = ctx_engine.build(sess)
+    # Only static system message stays role=system; WorkingState moved to trailing user message!
+    assert [m.role for m in projected if m.role == "system"] == ["system"]
+    assert projected[-1].metadata.get("sash") == "working_tail"
+    assert "Working State" in projected[-1].text
+    assert "TOPO:clinic_indoor" in projected[-1].text
+    # Old segment before sawtooth boundary was sliced out!
+    joined_body = "\n".join(m.text for m in projected[1:-1])
+    assert "old step" not in joined_body
+    assert "new step" in joined_body
+
+    # Verify AnthropicMessagesAdapter keeps payload["system"] strictly immutable (only STATIC_SYSTEM_PROMPT)
+    blob_dir = tmp_path / "blobs"
+    blob_dir.mkdir()
+    for fn in ("m1.jpg", "new.jpg"):
+        (blob_dir / fn).write_bytes(b"\xff\xd8\xff\xe0fakejpg")
+    adapter = AnthropicMessagesAdapter(model="deepseek-v4-flash", api_key="k", blob_root=blob_dir)
+    payload = adapter._to_anthropic_payload(projected)
+    assert len(payload["system"]) == 1
+    assert payload["system"][0]["text"] == "STATIC_SYSTEM_PROMPT"
+
+
+def test_transient_window_sampler_captures_brief_camera_pan() -> None:
+    from domains.game.tools.controller_tools import TransientWindowSampler
+
+    class _PanningScrcpy:
+        def __init__(self) -> None:
+            self.idx = 0
+            self.quiet = np.full((240, 120, 3), 75, dtype=np.uint8)
+            self.panned = np.full((240, 120, 3), 210, dtype=np.uint8)
+
+        def get_latest_frame(self, *, copy: bool = True) -> ScrcpyFrame:
+            self.idx += 1
+            # Frames 2..3 briefly show the panned target pad before snapping back to quiet
+            bgr = self.panned if self.idx in (2, 3) else self.quiet
+            return ScrcpyFrame(bgr=bgr.copy() if copy else bgr, width=120, height=240, timestamp=0.0, frame_index=self.idx)
+
+    async def _run() -> Any:
+        sc = _PanningScrcpy()
+        sampler = TransientWindowSampler(sc, sample_interval_s=0.02, min_mad_threshold=20.0)  # type: ignore[arg-type]
+        sampler.start()
+        await asyncio.sleep(0.10)
+        return await sampler.stop_and_pick_peak(sc.quiet)
+
+    peak = asyncio.run(_run())
+    assert peak is not None
+    rel_s, peak_bgr, mad = peak
+    assert mad > 100.0
+    assert float(peak_bgr.mean()) > 200.0
 
 
 def test_autonomous_system_two_loop_with_4layer_memory(tmp_path: Path) -> None:

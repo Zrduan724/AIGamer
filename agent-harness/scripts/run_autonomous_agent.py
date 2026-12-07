@@ -96,7 +96,7 @@ async def run_live_autonomous(
     blob_store = BlobStore(run_dir / "blobs")
     session_store = SessionStore(run_dir / "memory.db")
     episodic_mem = EpisodicPlaybookMemory(session_store)
-    sash_mgr = SashMemoryManager(max_upper_milestones=3, max_lower_frames=2)
+    sash_mgr = SashMemoryManager(max_upper_milestones=6, max_lower_frames=4)
     topo_mem = SemanticTopologyMemory(profile=active_profile)
 
     with ScrcpyClient(serial=serial, max_size=1080, max_fps=30) as scrcpy:
@@ -123,14 +123,15 @@ async def run_live_autonomous(
         permissions = PermissionPolicy(rules=domain.permission_rules)
         tool_runtime = ToolRuntime(registry, tracer, permissions=permissions)
 
-        # Keep ContextEngine raw window generous so SashContextTransform owns Upper/Lower sash budgeting
+        # Keep ContextEngine raw window huge so SASH owns stage-level Sawtooth resets
+        # without per-step rolling summaries invalidating the prefix cache.
         ctx_engine = ContextEngine(
             system_prompt=domain.instructions,
             static_rules=domain.static_rules,
             config=ContextConfig(
-                max_image_frames=8,
-                compact_threshold_messages=36,
-                keep_recent_messages=16,
+                max_image_frames=16,
+                compact_threshold_messages=1000,
+                keep_recent_messages=500,
                 enable_prompt_cache_layout=True,
             ),
             transforms=domain.context_transforms,

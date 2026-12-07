@@ -191,6 +191,13 @@ class AnthropicMessagesAdapter(ModelAdapter):
                 u_blocks[-1]["cache_control"] = {"type": "ephemeral"}
             _append_msg("user", u_blocks)
 
+        # Place an additional ephemeral prefix cache breakpoint right before the trailing dynamic
+        # WorkingState block (`sash == "working_tail"`) so all append-only stage history hits cache!
+        if len(conv) >= 2 and messages and messages[-1].metadata.get("sash") == "working_tail":
+            penultimate = conv[-2].get("content")
+            if isinstance(penultimate, list) and penultimate:
+                penultimate[-1]["cache_control"] = {"type": "ephemeral"}
+
         payload: dict[str, Any] = {
             "model": self.name,
             "max_tokens": self._max_tokens,

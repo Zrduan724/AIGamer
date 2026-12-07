@@ -39,6 +39,32 @@ def _build_motion_estimator(
     )
 
 
+def _encode_bgr_to_blob(
+    bgr: Any,
+    blob_store: BlobStore | None,
+    *,
+    resize_width: int = 480,
+    jpeg_quality: int = 80,
+    draw_grid: bool = True,
+    avatar_center_norm: tuple[float, float] = (0.50, 0.50),
+) -> tuple[str | None, bytes]:
+    raw_jpg = encode_frame_jpeg(bgr, resize_width=resize_width, jpeg_quality=jpeg_quality)
+    if blob_store is None:
+        return None, raw_jpg
+    display_jpg = (
+        render_coordinate_grid_overlay(
+            bgr,
+            resize_width=resize_width,
+            jpeg_quality=jpeg_quality,
+            avatar_center_norm=avatar_center_norm,
+        )
+        if draw_grid
+        else raw_jpg
+    )
+    ref = blob_store.put_bytes(display_jpg, ext="jpg")
+    return ref, raw_jpg
+
+
 def _capture_snapshot_to_blob(
     scrcpy_client: ScrcpyClient,
     blob_store: BlobStore | None,
@@ -51,26 +77,99 @@ def _capture_snapshot_to_blob(
     """
     Capture latest scrcpy frame, returning:
       - blob ref (with subtle [0.1..0.9] coordinate grid when `draw_grid=True`),
-      - raw clean JPEG bytes (for scene probes & frame-change hashing).
+      - raw clean JPEG bytes (for scene probes & perceptual signatures).
     """
     frame = scrcpy_client.get_latest_frame(copy=True)
     if frame is None:
         return None, None
-    raw_jpg = encode_frame_jpeg(frame.bgr, resize_width=resize_width, jpeg_quality=jpeg_quality)
-    if blob_store is None:
-        return None, raw_jpg
-    display_jpg = (
-        render_coordinate_grid_overlay(
-            frame.bgr,
-            resize_width=resize_width,
-            jpeg_quality=jpeg_quality,
-            avatar_center_norm=avatar_center_norm,
-        )
-        if draw_grid
-        else raw_jpg
+    return _encode_bgr_to_blob(
+        frame.bgr,
+        blob_store,
+        resize_width=resize_width,
+        jpeg_quality=jpeg_quality,
+        draw_grid=draw_grid,
+        avatar_center_norm=avatar_center_norm,
     )
-    ref = blob_store.put_bytes(display_jpg, ext="jpg")
-    return ref, raw_jpg
+
+
+class TransientWindowSampler:
+    """
+    Background salient-frame sampler during any tool execution window [t_start, t_end].
+
+    Polls the in-memory 30 Hz `ScrcpyClient` stream at ~4 Hz using cheap 64x64 grayscale
+    thumbnails (< 0.5 ms), retaining intermediate frames so if a transient UI event
+    (brief 1.2s camera pan, toast warning, guide pulse) flashed and vanished before
+    tool completion, the frame with maximum MAD vs the terminal frame is surfaced to S2.
+    """
+
+    def __init__(
+        self,
+        scrcpy_client: ScrcpyClient,
+        *,
+        sample_interval_s: float = 0.25,
+        min_mad_threshold: float = 16.0,
+        max_samples: int = 24,
+    ) -> None:
+        self.scrcpy_client = scrcpy_client
+        self.sample_interval_s = sample_interval_s
+        self.min_mad_threshold = min_mad_threshold
+        self.max_samples = max_samples
+        self._samples: list[tuple[float, Any, Any]] = []  # (rel_s, small_gray, bgr)
+        self._task: asyncio.Task[None] | None = None
+        self._t0 = 0.0
+
+    @staticmethod
+    def _thumb(bgr: Any) -> Any:
+        import cv2
+        import numpy as np
+
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+        return cv2.resize(gray, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+    @staticmethod
+    def _is_black_frame(thumb: Any) -> bool:
+        return float(thumb.mean()) < 18.0
+
+    async def _poll_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self.sample_interval_s)
+            fr = self.scrcpy_client.get_latest_frame(copy=True)
+            if fr is None:
+                continue
+            th = self._thumb(fr.bgr)
+            if self._is_black_frame(th):
+                continue
+            rel_s = round(asyncio.get_running_loop().time() - self._t0, 2)
+            self._samples.append((rel_s, th, fr.bgr))
+            if len(self._samples) > self.max_samples:
+                # Thin older samples evenly while keeping recent ones
+                del self._samples[1 : len(self._samples) // 2 : 2]
+
+    def start(self) -> None:
+        self._samples.clear()
+        self._t0 = asyncio.get_running_loop().time()
+        self._task = asyncio.create_task(self._poll_loop())
+
+    async def stop_and_pick_peak(self, terminal_bgr: Any) -> tuple[float, Any, float] | None:
+        """Stop sampling and return `(rel_s, peak_bgr, mad)` if a salient intermediate frame occurred."""
+        import numpy as np
+
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+        if not self._samples or terminal_bgr is None:
+            return None
+        term_thumb = self._thumb(terminal_bgr)
+        best: tuple[float, Any, float] | None = None
+        for rel_s, th, bgr in self._samples:
+            mad = float(np.mean(np.abs(th - term_thumb)))
+            if mad >= self.min_mad_threshold and (best is None or mad > best[2]):
+                best = (rel_s, bgr, mad)
+        return best
 
 
 class ObserveScreenArgs(BaseModel):
@@ -255,6 +354,7 @@ def build_observe_screen_tool(
                     screenshot_ref=ref,
                     current_event_count=int(ctx.session_state.get("event_count", 0)),
                     sawtooth_reset=False,
+                    frame_or_bytes=jpg,
                 )
             elif scene != "unknown" and scene != prev_scene:
                 sash_manager.promote_milestone(
@@ -266,6 +366,7 @@ def build_observe_screen_tool(
                     screenshot_ref=ref,
                     current_event_count=int(ctx.session_state.get("event_count", 0)),
                     sawtooth_reset=True,
+                    frame_or_bytes=jpg,
                 )
 
         prob_str = ", ".join(f"{k}={v:.2f}" for k, v in probs.items())
@@ -373,24 +474,41 @@ def build_delegate_task_tool(
             motion_estimator=_build_motion_estimator(active_profile),
             blob_store=blob_store,
         )
-        sub_res = await run_subloop(
-            ctrl,
-            tracer=ctx.tracer,
-            parent_span_id=ctx.parent_span_id,
-            cancel=ctx.cancel,
-            max_steps=args.max_steps,
-            timeout_seconds=max(180.0, float(args.timeout_seconds)),
-            parent_budget=ctx.budget,
-            attributes={
-                "controller": "tactical_controller",
-                "policy": active_policy.name,
-                "mode": args.mode,
-                "goal": args.objective,
-            },
-        )
+        sampler = TransientWindowSampler(scrcpy_client)
+        sampler.start()
+        try:
+            sub_res = await run_subloop(
+                ctrl,
+                tracer=ctx.tracer,
+                parent_span_id=ctx.parent_span_id,
+                cancel=ctx.cancel,
+                max_steps=args.max_steps,
+                timeout_seconds=max(180.0, float(args.timeout_seconds)),
+                parent_budget=ctx.budget,
+                attributes={
+                    "controller": "tactical_controller",
+                    "policy": active_policy.name,
+                    "mode": args.mode,
+                    "goal": args.objective,
+                },
+            )
+        finally:
+            end_frame = scrcpy_client.get_latest_frame(copy=True)
+            peak = await sampler.stop_and_pick_peak(end_frame.bgr if end_frame is not None else None)
         ok = sub_res.status == "success"
 
-        # Capture fresh terminal screenshot + classify post-task scene + update SASH Meeting Rail
+        # Capture fresh terminal screenshot + optional salient transient peak frame
+        peak_ref: str | None = None
+        peak_note = ""
+        if peak is not None and blob_store is not None:
+            peak_rel_s, peak_bgr, peak_mad = peak
+            peak_ref, _ = _encode_bgr_to_blob(
+                peak_bgr,
+                blob_store,
+                avatar_center_norm=active_profile.joystick.avatar_center_norm,
+            )
+            peak_note = f"Captured salient mid-action transient frame at +{peak_rel_s:.2f}s (MAD={peak_mad:.1f} vs end)."
+
         ref, jpg = _capture_snapshot_to_blob(
             scrcpy_client,
             blob_store,
@@ -416,11 +534,12 @@ def build_delegate_task_tool(
             prev_scene = ws.current_scene
             eff_scene = scene if scene != "unknown" else prev_scene
             ws.current_scene = eff_scene
-            if ref is not None and (ok or eff_scene != prev_scene or sub_res.status == "escalated"):
-                trigger: Literal["scene_change", "stage_done", "escalation"] = (
+            novel = sash_manager.is_novel_view(ctx.session_state, jpg)
+            if ref is not None and (ok or eff_scene != prev_scene or sub_res.status == "escalated" or novel):
+                trigger: Literal["scene_change", "stage_done", "escalation", "novel_region"] = (
                     "scene_change"
                     if eff_scene != prev_scene
-                    else ("stage_done" if ok else "escalation")
+                    else ("stage_done" if ok else ("novel_region" if novel else "escalation"))
                 )
                 sash_manager.promote_milestone(
                     ctx.session_state,
@@ -434,7 +553,8 @@ def build_delegate_task_tool(
                     ),
                     screenshot_ref=ref,
                     current_event_count=int(ctx.session_state.get("event_count", 0)),
-                    sawtooth_reset=ok,
+                    sawtooth_reset=(ok or eff_scene != prev_scene),
+                    frame_or_bytes=jpg,
                 )
 
         lines = [
@@ -445,9 +565,12 @@ def build_delegate_task_tool(
             f"net_disp=({ctrl.memory.cumulative_dx_px:.0f},{ctrl.memory.cumulative_dy_px:.0f})px",
             f"Post-task scene: {scene}",
         ]
+        if peak_note:
+            lines.append(peak_note)
         if warning:
             lines.append(f"[GUARDRAIL] {warning}")
 
+        image_refs = [r for r in (peak_ref, ref) if r]
         return ToolResult(
             ok=ok,
             output="\n".join(lines),
@@ -461,10 +584,11 @@ def build_delegate_task_tool(
                 "duration_ms": sub_res.duration_ms,
                 "reason": sub_res.reason,
                 "scene": scene,
+                "transient_peak_ref": peak_ref,
                 "memory": ctrl.memory.to_policy_dict(),
                 "telemetry": [t.__dict__ for t in ctrl.telemetry],
             },
-            image_refs=[ref] if ref else [],
+            image_refs=image_refs,
             error_kind=None if ok else "fatal",
             error_message=None if ok else sub_res.reason,
             escalate=not ok,
@@ -537,9 +661,31 @@ def build_atomic_fallback_tools(
         assert isinstance(args, AtomicTapArgs)
         x = int(round(args.x_norm * scrcpy_client.screen_width))
         y = int(round(args.y_norm * scrcpy_client.screen_height))
-        await asyncio.to_thread(scrcpy_client.tap, x, y)
-        await asyncio.sleep(args.settle_seconds)
-        loading_ms = await _wait_out_loading(scrcpy_client)
+        sampler = TransientWindowSampler(scrcpy_client, sample_interval_s=0.22, min_mad_threshold=15.0)
+        sampler.start()
+        try:
+            await asyncio.to_thread(scrcpy_client.tap, x, y)
+            await asyncio.sleep(args.settle_seconds)
+            loading_ms = await _wait_out_loading(scrcpy_client)
+        finally:
+            end_frame = scrcpy_client.get_latest_frame(copy=True)
+            peak = await sampler.stop_and_pick_peak(end_frame.bgr if end_frame is not None else None)
+
+        peak_ref: str | None = None
+        peak_note = ""
+        peak_bgr: Any = None
+        if peak is not None and blob_store is not None:
+            peak_rel_s, peak_bgr, peak_mad = peak
+            peak_ref, _ = _encode_bgr_to_blob(
+                peak_bgr,
+                blob_store,
+                avatar_center_norm=active_profile.joystick.avatar_center_norm,
+            )
+            peak_note = (
+                f" | Captured transient mid-action view at +{peak_rel_s:.2f}s "
+                f"(MAD={peak_mad:.1f} vs settled frame — e.g. temporary camera pan or toast)."
+            )
+
         ref, jpg = _capture_snapshot_to_blob(
             scrcpy_client,
             blob_store,
@@ -567,28 +713,48 @@ def build_atomic_fallback_tools(
             prev_scene = ws.current_scene
             eff_scene = scene if scene != "unknown" else prev_scene
             ws.current_scene = eff_scene
-            if ref is not None and scene != "unknown" and scene != prev_scene:
+            if peak_ref is not None and peak_bgr is not None:
+                sash_manager.promote_milestone(
+                    ctx.session_state,
+                    stage=f"transient:{args.reason[:28]}",
+                    scene=eff_scene,
+                    trigger="transient_peak",
+                    summary=f"Transient camera/UI peak after tap_ui({args.x_norm:.2f},{args.y_norm:.2f}): {args.reason}",
+                    screenshot_ref=peak_ref,
+                    current_event_count=int(ctx.session_state.get("event_count", 0)),
+                    sawtooth_reset=False,
+                    frame_or_bytes=peak_bgr,
+                )
+            elif ref is not None and (
+                (scene != "unknown" and scene != prev_scene)
+                or sash_manager.is_novel_view(ctx.session_state, jpg)
+            ):
+                trig: Literal["scene_change", "novel_region"] = (
+                    "scene_change" if (scene != "unknown" and scene != prev_scene) else "novel_region"
+                )
                 sash_manager.promote_milestone(
                     ctx.session_state,
                     stage=f"tap_ui:{args.reason[:32]}",
                     scene=eff_scene,
-                    trigger="scene_change",
-                    summary=f"tap_ui({args.x_norm:.2f},{args.y_norm:.2f}) transitioned {prev_scene} -> {eff_scene}",
+                    trigger=trig,
+                    summary=f"tap_ui({args.x_norm:.2f},{args.y_norm:.2f}) -> {eff_scene}",
                     screenshot_ref=ref,
                     current_event_count=int(ctx.session_state.get("event_count", 0)),
-                    sawtooth_reset=True,
+                    sawtooth_reset=(trig == "scene_change"),
+                    frame_or_bytes=jpg,
                 )
 
         load_note = f", waited_loading={loading_ms}ms" if loading_ms else ""
         scene_note = f", scene={scene}" if scene != "unknown" else ""
-        out = f"Tapped ({x},{y}) [{args.reason}]{load_note}{scene_note}." + (
+        out = f"Tapped ({x},{y}) [{args.reason}]{load_note}{scene_note}{peak_note}." + (
             f"\n[GUARDRAIL] {warn}" if warn else ""
         )
+        image_refs = [r for r in (peak_ref, ref) if r]
         return ToolResult(
             ok=True,
             output=out,
-            data={"x": x, "y": y, "loading_ms": loading_ms, "scene": scene},
-            image_refs=[ref] if ref else [],
+            data={"x": x, "y": y, "loading_ms": loading_ms, "scene": scene, "transient_peak_ref": peak_ref},
+            image_refs=image_refs,
         )
 
     async def handle_swipe(args: BaseModel, ctx: ToolContext) -> ToolResult:
@@ -596,8 +762,24 @@ def build_atomic_fallback_tools(
         w, h = scrcpy_client.screen_width, scrcpy_client.screen_height
         x1, y1 = int(round(args.x1_norm * w)), int(round(args.y1_norm * h))
         x2, y2 = int(round(args.x2_norm * w)), int(round(args.y2_norm * h))
-        await asyncio.to_thread(scrcpy_client.swipe, x1, y1, x2, y2, duration_ms=args.duration_ms, steps=12)
-        await asyncio.sleep(0.65)
+        sampler = TransientWindowSampler(scrcpy_client, sample_interval_s=0.22, min_mad_threshold=15.0)
+        sampler.start()
+        try:
+            await asyncio.to_thread(scrcpy_client.swipe, x1, y1, x2, y2, duration_ms=args.duration_ms, steps=12)
+            await asyncio.sleep(0.65)
+        finally:
+            end_frame = scrcpy_client.get_latest_frame(copy=True)
+            peak = await sampler.stop_and_pick_peak(end_frame.bgr if end_frame is not None else None)
+
+        peak_ref: str | None = None
+        if peak is not None and blob_store is not None:
+            _, peak_bgr, _ = peak
+            peak_ref, _ = _encode_bgr_to_blob(
+                peak_bgr,
+                blob_store,
+                avatar_center_norm=active_profile.joystick.avatar_center_norm,
+            )
+
         ref, jpg = _capture_snapshot_to_blob(
             scrcpy_client,
             blob_store,
@@ -612,10 +794,24 @@ def build_atomic_fallback_tools(
             if sash_manager is not None
             else ""
         )
+        if sash_manager is not None and ref is not None and sash_manager.is_novel_view(ctx.session_state, jpg):
+            ws = sash_manager.get_state(ctx.session_state)
+            sash_manager.promote_milestone(
+                ctx.session_state,
+                stage=f"swipe:{args.reason[:28]}",
+                scene=ws.current_scene,
+                trigger="novel_region",
+                summary=f"Swipe revealed new area: {args.reason}",
+                screenshot_ref=ref,
+                current_event_count=int(ctx.session_state.get("event_count", 0)),
+                sawtooth_reset=False,
+                frame_or_bytes=jpg,
+            )
         out = f"Atomic swipe ({x1},{y1})->({x2},{y2}) [{args.reason}]." + (
             f"\n[GUARDRAIL] {warn}" if warn else ""
         )
-        return ToolResult(ok=True, output=out, image_refs=[ref] if ref else [])
+        image_refs = [r for r in (peak_ref, ref) if r]
+        return ToolResult(ok=True, output=out, image_refs=image_refs)
 
     async def handle_wait(args: BaseModel, ctx: ToolContext) -> ToolResult:
         assert isinstance(args, AtomicWaitArgs)
