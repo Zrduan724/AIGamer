@@ -55,7 +55,7 @@ def _resolve_system2_credentials(model_override: str | None) -> tuple[str, str, 
         model_override
         or os.environ.get("SYSTEM2_MODEL")
         or os.environ.get("GEMINI_MODEL")
-        or "gemini-3.8-flash"
+        or "deepseek-v4-flash"
     )
     api_key = (
         os.environ.get("SYSTEM2_API_KEY")

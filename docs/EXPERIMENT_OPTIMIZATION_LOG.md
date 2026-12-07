@@ -29,6 +29,7 @@
 | **Run 16 (代码驱动 S1 + `tap_ui` 5min+)** | `sess_82f1547029` (`3881bc4`) | `gemini-3.8-flash` | **单步 UI 升格为 `tap_ui`（自带加载自等与场景同步）+ `TacticalController` 彻底收敛为 4 个确定性代码技能循环 + `JevVisualSensor` 窄算子 + 2-Strike + 双重到达门禁** | 治疗希莉亚 + 推进主线建造/升级/诊所/战斗/探索至少 5 分钟（`--timeout 360 --min-duration 300`） | `budget_exceeded`（wall 360s，min-duration 300s 已满足） | **363.02s** | ~7.4s/轮 | `19.0%` | **`tap_ui` 20/20** | **S1：`7/7 success (100% 成功率，0 次 escalate)`** | **S1 与 `tap_ui` 零失误**：完成解毒剂治疗希莉亚、探索 No.5 & No.6、开扩土地、诊所接诊急诊英雄 **艾希（Ashe）** 往返取药治愈全链条（45/100 → 100/100 → 解锁 SSR 艾希） |
 | **Run 17 (10min 长程压测)** | `sess_367f301c6d` (`68adea4`) | `gemini-3.8-flash` | 无代码改动，10 分钟长程压测（`--timeout 660 --min-duration 600`，15fps 录屏 `run17_10min.mp4`） | 持续推进主线至少 10 分钟 | `budget_exceeded`（wall 660s，min-duration 600s 已满足） | **660.87s** | ~6.4s/轮 | `5.2%` | **`tap_ui` 66/66** | S1：`2 success / 1 timeout / 4 escalated` | **前 8 分钟推进极快（`tap_ui` 66 次全中）**：招募海伦娜 → 建探索者营地并派遣 → 连续打通 **探索 No.7、No.8、No.9、No.10（含 Boss 战手控放艾希+杜兰特技能）** → 建城墙并连升 **Lv.2 → Lv.3** → 进诊所推「护士2升至2级」；最后 2 分钟卡在「护士2升级地垫」并暴露 4 个明确问题（见第七节） |
 | **Run 18 (护士地垫专项验证)** | `sess_cc9bdfde92` (`8342d47`) | `gemini-3.8-flash` | **分离初始折线撞障计数与 S1 2-Strike 计数 + `wait_and_collect` 弹窗后放宽判据 + `completion_criteria` 设为可选 + `last_asylum.yaml` 补齐 `exploration_map`、`combat_battle` 与镜头回弹规则** | 专项复测 Run 17 卡死 147s 的「护士2升至2级 (1/2)」任务 | **`completed`** | **67.20s** | `5.38s/轮` | `0.0%` | **`tap_ui` 2/2** | **S1：`2/2 success (0 次 escalate)`** | **一次彻底通关此前卡死 147s 的场景**：Step 2 点任务条镜头平移后，Step 3 不传盲点 `waypoints`，先向北走过走廊（`253.8px`），Step 4 顺通道踩上护士地垫停留完成升级（`cond_prob=0.93`），Step 5 领奖推进至「病房6升至2级 (1/2)」 |
+| **Run 19 (`deepseek-v4-flash` 10min)** | `sess_6d2517946a` (`9fed584` + 默认切换) | `deepseek-v4-flash` | 切换 S2 默认模型为 `deepseek-v4-flash`，10 分钟长程实测（`--timeout 660 --min-duration 600`，`run19_deepseek_10min.mp4`） | 持续推进「病房6升至2级」及后续主线至少 10 分钟 | `budget_exceeded`（wall 660s，min-duration 600s 已满足） | **664.40s** | **`4.65s/轮`**（`47.6%`） | **`57.0%`**（峰值 93%） | `tap_ui` + `atomic_tap` 44 次 | S1：`8 success / 4 escalated`（67%） | **前 4 分钟极快完成病房6升级、SSR 艾希升级与「穿戴装备 (1/1)」**；后 7 分钟卡在「解锁药膳厅 (0/1)」，录屏抓到关键根因：**`tap_ui` 传 `settle_seconds=2.5..3.0s` 错过 1.2s 短暂镜头平移画面**（见第八节） |
 
 ---
 
@@ -83,6 +84,18 @@
      - Step 27 `gemini-3.8-flash` 显式传了 `"timeout_seconds": 60`，随后 Step 28 `wait_and_collect` 连等 30 步（其中 #08 成功点掉胜利弹窗，但未认出已回主城，`cond_prob` 停在 `0.35–0.49`）正好卡到 `61.89s > 60.0s` 触发 `Budget exceeded` 失败；另外注意 `run_tactical` 工具虽然代码默认值已放大，但大模型自己有时仍会在 JSON 里手填 `timeout_seconds: 60`。
   4. **所有步的 `scene` 在 Step 5–69 一直停留在 `modal_popup` + 缓存命中率仅 `5.2%`**：
      - 当游戏进入新场景（探索地图 / 战斗布阵 / 建造确认草图 / 城墙升级面板）时，`last_asylum.yaml` 只定义了 `town_overworld / clinic_indoor / modal_popup` 三个场景，探索图和战斗界面被 Jev 归类为 `modal_popup`（`cache_hit_ratio` 也因此只有 `5.2%`）。
+
+---
+
+## 八、Run 19（`deepseek-v4-flash` 10 分钟实测）结果与问题记录
+
+- **模型对比结论**：
+  - 速度与缓存：`deepseek-v4-flash` 单轮均耗时 **`4.65s`**、Prompt Cache 命中率 **`57.0%`**（稳定阶段达 **93%**），明显快于 `gemini-3.8-flash`（`6.4–7.8s/轮`、缓存 `5–20%`）。
+  - 规划稳定性：`deepseek-v4-flash` 在已知任务上推进利落（前 4 分钟连推病房 6 升级、SSR 艾希升级与穿戴装备），但在卡壳时更容易产生“试探性幻觉动作”（如 Step 23 为测 UI 响应点背包、Step 49 称点右侧并不存在的箭头、重复多次 `observe_screen`）。
+- **后 7 分钟卡在「解锁药膳厅 (0/1)」的 3 个根因**：
+  1. **`tap_ui` 的 `settle_seconds=2.5..3.0s` 错过了短暂镜头平移（关键发现）**：逐 0.5 秒抽查 `run19_deepseek_10min.mp4`（`run19_pan_check.jpg`）证实，点击左下任务条后游戏确实将镜头短暂平移到了诊所上区走廊的 **`药膳厅 500/500` 地垫**，但该平移仅停留 **~1.2 秒** 便弹回；而模型在 Step 36/44/51/56 全部给 `tap_ui` 传了 `settle_seconds=2.5~3.0s`，导致截屏永远在镜头弹回后才拍，S2 从未见过 `药膳厅` 的真实方位。
+  2. **缺少“点击后 0.6s 抓拍峰值帧”机制**：对会触发短暂镜头指引的任务条，若仅取 `settle` 结束后的最后一帧，很容易错过瞬时引导信息。
+  3. **横向建造栏 vs 纵向 `scroll_and_tap`**：Step 37–39 回主城打开底部建造栏时，`scroll_and_tap` 固定垂直滑动导致立刻报 `scroll_not_scrollable_stopped_fast`（随后 S2 自主切 `atomic_swipe` 横划排查，确认主城建造栏无药膳厅）。
 
 ---
 
