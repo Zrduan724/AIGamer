@@ -124,8 +124,12 @@ class ContextEngine:
         compacted_count = 0
         if len(raw_events) > self.config.compact_threshold_messages:
             cut = max(1, len(raw_events) - self.config.keep_recent_messages)
-            # Keep initial user goal intact if possible; summarize the middle slice
+            # Keep initial user goal intact if possible; advance `cut` past any orphaned
+            # leading `tool_result` events so every retained tool_result has its matching
+            # assistant tool_use call in the active slice (required by Anthropic/Gemini APIs).
             head = raw_events[:1] if raw_events[0].kind == "user" else []
+            while cut < len(raw_events) and raw_events[cut].kind == "tool_result":
+                cut += 1
             middle = raw_events[len(head) : cut]
             tail = raw_events[cut:]
             compacted_count = len(middle)

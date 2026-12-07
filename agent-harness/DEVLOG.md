@@ -113,3 +113,103 @@
 - 离线帧回归集：`evals/offline_frames/generated/dataset.json` 及 `blobs/`
 - SQLite 状态与控制器库：`runs/harness.db`、`runs/eval_poc/eval.db`
 
+---
+
+## 2026-12-04 · System One 架构升级：S1-A 战术大脑 + S1-B 肌肉反射双层闭环
+
+### 1. 改造目标与设计决策
+- **核心问题**：旧架构将 `NavigationController`、`GuiController` 与 `WaypointWalkController` 割裂为互相独立的工具，导致 System Two 必须微操单段直线坐标，每次拾取或弹出「恭喜获得」都中断返回 S2。
+- **新架构（S2 战略 -> S1-A 战术大脑 -> S1-B 肌肉小脑）**：
+  1. **S1-B 肌肉反射层（`WaypointWalkController`）**：升级支持多点折线队列（`waypoints`）、连续 2D 光流里程计重算朝向、撞墙自动局部侧滑脱困（`±48°` 试探）以及 `<90ms` 弹窗急停。
+  2. **S1-A 可插拔战术策略层（`TacticalPolicy` + `JevTacticalPolicy`）**：定义引擎无关的 `TacticalPolicy` 协议，首版基于 `JevDecisionClient.decide_tactical`（单次并行 Fan-out 输出 Choice + Explore Direction + Noul + Target/Popup Box），后续可无缝切换至轻量 Fast VLM 策略。
+  3. **统一闭环控制器（`TacticalController`）**：内嵌短时战术记忆（`LocalTaskMemory`：已走位移、受阻方向 TTL、连续停滞计数与动作轨迹），采用积极推进策略（低置信度 `escalate` 先转未阻塞探索，走路遇奖励/剧情弹窗在 S1 内部闭环清掉后继续任务），仅在任务达成或确认真困境时交回 S2。
+  4. **极简对外工具面与历史清理**：对外给 System Two 收敛为单一任务级委托工具 `delegate_task`（搭配 `observe_screen` / `update_plan` / `atomic_*` 逃生舱），直接移除旧版 `nav_controller.py`、`gui_controller.py`、`workflows/orchestrator.py`、`clinic_topology.yaml` 及对应遗留脚本与测试。
+
+### 2. 验证结果
+- `pytest -v`：**39 / 39 全部通过**（含新增的折线导航、墙面侧滑恢复、S1-A+S1-B 弹窗内联恢复、可插拔策略协议、积极探索防误升级与 4 层记忆端到端测试）。
+
+---
+
+## 2026-12-04 · Jev 输入审计与控制变量复测（排除输入因素）
+
+### 1. 审计发现与 4 项输入/反馈修复
+在 `sess_a098ad4b1a`（4 个空间任务全部耗时 30–36s 超时/卡死）后，对 `jev_client.py`、`tactical_policy.py`、`tactical_controller.py`、`waypoint_controller.py` 做了全链路输入审计，补齐 4 项关键缺失：
+1. **双图前后对比输入（`start_screen` + `screen`）**：在 `LocalTaskMemory` 保存任务首帧干净截图，第 2 步起随 `assets` 一并送入 Jev，并在 `action` / `goal_completed` 中明确要求对比起止帧变化（铜币堆消失、顶部铜币增长、角色到位）。
+2. **干净帧与罗盘帧分离 + 修复 `avatar_center_norm`**：`screen` 仅传无罗盘遮挡的干净帧（当 S2 指令含归一化坐标时叠加轻网格）；`compass_screen` 独立传给 `explore_direction` 且圆心绑定 `task.avatar_center_norm`。
+3. **全问题注入 `hint` 与 `tactical_memory`**：补齐 `goal_completed`、`target_visible`、`target_box`、`explore_direction` 的提示词上下文，并在 `tactical_memory` 中新增 `last_step_moved` 与 `net_displacement_dist_px`。
+4. **修复两处假反馈 Bug**：
+   - `waypoint_controller.py` 在 `waypoint_time_cap` 超时且净位移极小时返回 `obstacle_blocked_time_cap` 阻塞状态，不再误记为 `subactions_completed`。
+   - `tactical_controller.py` 撞墙时同时屏蔽真实撞墙角度扇区与下发的预期探索方向（修复 `move_SW` 撞墙仅标红 `move_S` 的死循环）。
+
+### 2. 实机对比结果（华为 `TAS-AN00`，同一 4 段诊所任务）
+- 自动化回归：`pytest -q` **41 / 41 全部通过**（9.63s）。
+- 真机复测 `sess_838ba5c19f` vs 修复前基线 `sess_a098ad4b1a`：
+  - **端到端总耗时**：`229.5s -> 82.1s`（**2.8× 加速**）
+  - **System Two 规划步数**：`10 步 -> 6 步`
+  - **空间子任务全部自主判定 `done` 退出**：
+    - 走廊收铜币：`32.6s + 30.3s + 36.1s`（3 次超时/卡死）→ **1 次调用 6 步 / 10.6s 自主 `done`**（含内联关闭 2 个弹窗，铜币 `46.7K -> 46.8K`）
+    - 前往招募栏停留：`32.4s`（撞墙 5 次 escalate）→ **1 次调用 4 步 / 7.9s 自主 `done`**（含收铜币 `46.8K -> 46.9K`、内联关弹窗，精准停在 `0/15` 招募公告牌前）
+    - 返回主城：`2.8s` → `3.1s`（3 步自主 `done`）
+  - 仅剩 1 处极小阈值边界：Step 2 点击诊所进入时因弹窗阻挡分略高（`popup_blocking_prob`）触发一次早退，S2 下一步即继续完成（下一轮微调阈值即可消除）。
+
+---
+
+## 2026-12-04 · 10 分钟连续自主游玩实机压测与长程上下文修复
+
+### 1. 长程压测暴露的框架级 Bug 及修复
+首次 10 分钟实测（`sess_0c72614cbd`）在运行到第 14 步（约 166s）触发上下文压缩时抛出 `HTTP 400: contents[0].parts[0].function_response.name: [REQUIRED_FIELD_MISSING]`：
+- **根因**：`core/context.py` 在 `len(raw_events) > compact_threshold_messages` 切片截断时，切点恰好落在 `assistant(tool_use)` 与 `tool(tool_result)` 之间，产生了孤立的 `tool_result`。
+- **双层修复**：
+  1. `core/context.py`：压缩切点向后跳过所有前导 `tool_result`，确保保留窗口内每条 `tool_result` 都有对应的前置 `tool_use`。
+  2. `models/llm/anthropic_adapter.py`：序列化时校验 `seen_tool_use_ids`，任何未配对的历史 `tool_result` 自动降级为纯用户文本块。
+- **同步增强**：在 `core/loop.py` 和 `scripts/run_autonomous_agent.py` 新增 `--min-duration` 持续游玩守卫；在 `tactical_policy.py` 将 `done` 的弹窗容忍上限对齐 `popup_prob_threshold`（0.72）。
+- 回归测试：`pytest -q` **42 / 42 全部通过**。
+
+### 2. 10 分钟连续实机压测结果（`sess_1c0160f919`，华为 `TAS-AN00`）
+- **持续运行**：**726.5 秒（12 分 6 秒）零崩溃**，共执行 **43 步 S2 规划**，录制 **10,831 帧（15 fps）**。
+- **Token 稳定性验证**：从 Step 08 起触发历史压缩后，单步输入 Token 稳定锁死在 **14.1K–15.2K**（Step 08 `15.6K` → Step 43 `14.6K`，无线性膨胀），总输入 `563.5K`、缓存命中 `44.6K`。
+- **真实游戏流程推进**：
+  1. 从英雄界面退出回主城，读取顶部主线「解锁病房，提升星级 16/17」并自动寻路进入诊所。
+  2. 沿走廊清铜币、定位未建造病房施工区、站上传送点完成资源投入，**成功解锁新病房、达成 17 星**。
+  3. 自动关闭瘟疫医生剧情对话，点击右下角红点「星级」领取 **17 星里程碑奖励（「教堂等级上限提升至 3 级」）**，再关闭建筑师沃尔特剧情对话。
+  4. 切换至下一主线任务「招募幸存者 0/1」，持续收集诊所铜币（**`46.9K -> 49.4K`**，净增 `+2.5K`）。
+- **后半段暴露的真实瓶颈（供下阶段优化）**：
+  1. **精确踩点（招募圆圈）**：S1-B 缺乏持续驻留/微调踩点动作，在招募圆圈旁反复穿行或被隔断卡住，未能触发「招募幸存者 0/1」完成。
+  2. **UI 任务 `popup_blocking_prob` 误判**：打开星级弹窗/提示面板时，`auto_dismiss_popups=True` 会把当前要交互的目标面板本身误判为弹窗去关闭。
+  3. **S2 对「白点寻路指引」与「真实自动寻路」混淆**：点击任务横幅后游戏只在地面画白色虚线路径，S2 误以为角色会自动走到位并多次 `atomic_wait`。
+
+---
+
+## 2026-12-04 · 3 项实战瓶颈专项优化与实机复测
+
+### 1. 针对 10 分钟压测瓶颈的代码优化
+1. **UI 目标面板优先于 `popup_blocking` 误关闭（`domains/game/controller/tactical_policy.py`）**：
+   - 在 `JevTacticalPolicy.decide()` 中新增最高优先级分支（Step 0）：当 `mode == "ui"` 且请求的目标按钮清晰可见（`tap_target & target_visible_prob >= 0.45` 或 `target_visible_prob >= 0.65 & box.confidence >= 0.55`）时，直接执行 `jev_ui_target_priority_tap`，优先点击面板内目标按钮。
+   - 在 `done` 判定中允许 `mode == "ui"` 下已完成至少 1 次点击且 `action == "done"`（`conf >= 0.50`）直接收尾，避免打开目标弹窗后因 `popup_blocking_prob` 升高被反手关掉。
+2. **地面触发圈精准踩点与驻留（`tactical_controller.py`、`tactical_policy.py`、`controller_tools.py`）**：
+   - `delegate_task` 与 `TacticalTaskSpec` 新增 `dwell_seconds` 参数（0–6s），在初始折线或目标点到位后驻留指定时长以触发招募圈/建造圈进度条。
+   - 修复 `already_at_waypoint`（`traveled=0.0px`）被误判为卡死的 Bug：已站在目标圈上时直接执行驻留（`max(1.2s, dwell_seconds)`）并记为进展。
+   - 角色行走位移 `>= 60px`（镜头重回中心）后自动将角落偏移的 `avatar_center_norm` 重置为 `(0.50, 0.50)`，消除后续罗盘方向偏移。
+   - **复测中顺手根除的连带 Bug**：`tactical_controller.py` 初始折线快路径现仅在 `mode != "ui"` 时触发，避免 S2 在纯 UI 点击任务中误传 `waypoints` 导致 S1-B 额外执行 14 步空摇杆拖拽。
+3. **白点虚线引导与踩点策略沉淀（`last_asylum.yaml`、`prompts.py`）**：
+   - 在 `last_asylum.yaml` 和 S2 系统提示中明确标注：诊所内点击顶部任务横幅只画白点指引线（不会自动寻路），必须立即用 `delegate_task(mode="spatial")` 沿白点行走并在触发圈上设置 `dwell_seconds=2.0..2.5`、单段精准停圈。
+
+### 2. 单元测试与实机复测结果（华为 `TAS-AN00`）
+- **单元测试**：`pytest -q` **47 / 47 全部通过**（新增 5 条回归用例覆盖 UI 目标优先点击、UI `done` 放行、`already_at_waypoint` 驻留、`avatar_center_norm` 自动回中及 `mode="ui"` 屏蔽误传 `waypoints`）。
+- **实机复测 1（`sess_1bc25f7638`，诊所招募突破）**：
+  - Step 2 沿白点下发 `dwell_seconds=2.5` 走到左下角招募圈，**一次性成功触发「招募幸存者 0/1」弹窗**，彻底攻克 10 分钟压测后半段卡关问题。
+  - Step 3–6 通过 `jev_ui_target_priority_tap` 连续点击弹窗内黄色「招募」招募幸存者沃克、领取「希望之火」章节绿色「领取」与「恭喜获得」关闭，无一次把目标面板误关；全程 **0 次白点 `atomic_wait` 误等**。
+  - 中段触发游戏侧强制新手引导软锁（伐木场升级前置需教堂 Lv.3，但新手手指锁死升级按钮），也借此暴露并修复了上述 `mode="ui"` 误跑 `initial_polyline` 的 Bug。
+- **实机复测 2（`sess_8b7d3cd004`，修复后重启游戏连续 237s / 25 步主线推进）**：
+  - 全程 0 次 UI 模式误跑摇杆，纯 UI 委托平均 **2 步 / 1.6–1.7s 一次过**。
+  - 连续自主推进 **5 个主线章节节点**：
+    1. 派遣幸存者到伐木场（`2/3 -> 3/3`）并领取奖励；
+    2. 派遣幸存者到农场并领取奖励（战力 `+1600`）；
+    3. 升级教堂至 **Lv.3** 并领取奖励；
+    4. 自动点过希莉亚与瘟疫医生多段剧情对话 + 鼠群战斗过场动画；
+    5. 通过左下角铁锤菜单新建/重建**建筑工棚**，推进至下一主线「药园升至 2 级」。
+
+
+
+
+

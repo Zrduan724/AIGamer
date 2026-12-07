@@ -33,8 +33,7 @@ def game_high_risk_permission_rule(
     if tool.name not in (
         "click",
         "run_visual_controller",
-        "run_gui_controller",
-        "run_navigation_controller",
+        "delegate_task",
     ):
         return None
 

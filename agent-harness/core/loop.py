@@ -109,16 +109,34 @@ async def run_agent(
                 )
 
                 if not response.tool_calls:
-                    if not response.text.strip():
-                        empty_retries = int(session.state.get("_empty_response_retries", 0))
-                        if empty_retries < 2:
-                            session.state["_empty_response_retries"] = empty_retries + 1
-                            session.append_user(
-                                "[System] Your last response contained neither a tool call nor a final summary "
-                                "(likely truncated during thinking). Continue with the next tool call or provide "
-                                "your concise final summary now."
-                            )
-                            continue
+                    ws = session.state.get("sash_working_state") or {}
+                    plan_items = ws.get("plan") if isinstance(ws, dict) else None
+                    has_unfinished_plan = isinstance(plan_items, list) and any(
+                        isinstance(s, dict) and s.get("status") in ("pending", "in_progress")
+                        for s in plan_items
+                    )
+                    min_wall_s = float(session.state.get("min_run_seconds", 0.0) or 0.0)
+                    elapsed_s = active_budget.elapsed_seconds
+                    below_min_duration = min_wall_s > 0.0 and elapsed_s < min_wall_s
+                    if below_min_duration:
+                        remaining_s = int(round(min_wall_s - elapsed_s))
+                        session.add_user_message(
+                            f"[System Timer] Continuous play session is still active: "
+                            f"elapsed={int(elapsed_s)}s / target={int(min_wall_s)}s "
+                            f"({remaining_s}s remaining). Keep progressing the game autonomously "
+                            f"(advance main quests/tasks, unlock/upgrade buildings, collect resources, "
+                            f"recruit/heal survivors, claim free rewards) and emit your next tool call now."
+                        )
+                        continue
+                    no_call_retries = int(session.state.get("_empty_response_retries", 0))
+                    if (not response.text.strip() or has_unfinished_plan) and no_call_retries < 2:
+                        session.state["_empty_response_retries"] = no_call_retries + 1
+                        session.add_user_message(
+                            "[System] Your last message contained no tool call even though checklist items "
+                            "are still pending/in_progress (likely truncated mid-turn). Emit the next tool "
+                            "call now, or mark remaining items completed/skipped if the task is truly finished."
+                        )
+                        continue
                     session.mark_finished(status="completed", final_output=response.text)
                     break
                 session.state["_empty_response_retries"] = 0

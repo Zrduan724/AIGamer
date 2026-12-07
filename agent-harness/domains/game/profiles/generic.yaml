@@ -34,8 +34,8 @@ scenes:
     description: "A modal popup or dialog box is blocking normal gameplay."
     transitions:
       - to: "gameplay"
-        via: "gui"
-        hint: "Dismiss or confirm the active popup via GuiController."
+        via: "ui"
+        hint: "Dismiss or confirm the active popup via delegate_task(mode='ui')."
 
   gameplay:
     priority: 10

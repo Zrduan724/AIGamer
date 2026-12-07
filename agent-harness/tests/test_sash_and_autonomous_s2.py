@@ -12,7 +12,7 @@ from core.context import ContextEngine
 from core.events import EventTracer
 from core.loop import run_agent
 from core.session import Session
-from domains.game.controller.jev_client import JevBox, JevGuiDecision, JevNavDecision
+from domains.game.controller.jev_client import JevBox, JevTacticalOutput
 from domains.game.domain import create_live_autonomous_game_domain
 from domains.game.env.scrcpy_driver import ScrcpyFrame
 from domains.game.memory.sash_memory import SashContextTransform, SashMemoryManager
@@ -64,22 +64,12 @@ class _FakeJev:
         self.scene_idx += 1
         return self.scene_seq[idx], 120
 
-    async def decide_gui(self, **_: Any) -> JevGuiDecision:
-        return JevGuiDecision(
+    async def decide_tactical(self, **_: Any) -> JevTacticalOutput:
+        return JevTacticalOutput(
             action="done",
             action_confidence=0.95,
             goal_completed_prob=0.94,
             target_visible_prob=0.1,
-            popup_blocking_prob=0.02,
-            decide_ms=100,
-        )
-
-    async def decide_navigation(self, **_: Any) -> JevNavDecision:
-        return JevNavDecision(
-            direction="move_S",
-            direction_confidence=0.93,
-            target_visible_prob=0.95,
-            reached_target_prob=0.92,
             popup_blocking_prob=0.02,
             target_box=JevBox(left=0.46, top=0.45, right=0.54, bottom=0.53, confidence=0.88),
             decide_ms=100,
@@ -130,11 +120,12 @@ class _ScriptedSystemTwoModel(ModelAdapter):
                     ),
                     ToolCallRequest(
                         id="c3",
-                        name="run_gui_controller",
+                        name="delegate_task",
                         arguments={
                             "objective": "Enter clinic",
                             "target_description": "medical cross bubble on central church",
                             "completion_criteria": "Indoor clinic visible",
+                            "mode": "ui",
                         },
                     ),
                 ],
@@ -147,10 +138,12 @@ class _ScriptedSystemTwoModel(ModelAdapter):
                 tool_calls=[
                     ToolCallRequest(
                         id="c4",
-                        name="run_navigation_controller",
+                        name="delegate_task",
                         arguments={
-                            "goal": "Collect copper coins on clinic floor",
+                            "objective": "Collect all copper coins on clinic floor",
                             "target_description": "stacked brown copper coins",
+                            "completion_criteria": "No visible copper coins remain on clinic floor",
+                            "mode": "spatial",
                         },
                     )
                 ],
@@ -163,11 +156,12 @@ class _ScriptedSystemTwoModel(ModelAdapter):
                 tool_calls=[
                     ToolCallRequest(
                         id="c5",
-                        name="run_gui_controller",
+                        name="delegate_task",
                         arguments={
                             "objective": "Tap return to town",
                             "target_description": "bottom-right '回城' icon",
                             "completion_criteria": "Town overworld visible",
+                            "mode": "ui",
                         },
                     )
                 ],

@@ -135,7 +135,7 @@ def extract_trajectory(trace_data: dict[str, Any]) -> tuple[list[TrajectorySegme
             )
         elif et.startswith("subloop.") and et.endswith(".started"):
             ctrl = str(pl.get("controller") or et.split(".")[1])
-            if ctrl in ("waypoint_walk_controller", "navigation_controller"):
+            if ctrl in ("waypoint_walk_controller", "navigation_controller", "tactical_controller"):
                 seg_id = len(segments) + 1
                 seg = TrajectorySegment(
                     segment_id=seg_id,
@@ -169,7 +169,7 @@ def extract_trajectory(trace_data: dict[str, Any]) -> tuple[list[TrajectorySegme
         elif et == "subloop.step":
             ctrl = str(pl.get("controller") or "")
             seg = seg_by_span.get(parent_id)
-            if seg is None and ctrl in ("waypoint_walk_controller", "navigation_controller") and segments:
+            if seg is None and ctrl in ("waypoint_walk_controller", "navigation_controller", "tactical_controller") and segments:
                 seg = segments[-1]
             if seg is None:
                 continue

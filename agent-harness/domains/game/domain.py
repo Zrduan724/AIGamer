@@ -5,6 +5,7 @@ from pathlib import Path
 from core.domain import DomainExtension
 from domains.game.controller.decision_model import DecisionModel, HeuristicFastDecisionModel
 from domains.game.controller.jev_client import JevDecisionClient
+from domains.game.controller.tactical_policy import TacticalPolicy
 from domains.game.controller.verifier import TwoTierVerifier
 from domains.game.env.android import GameEnvironment
 from domains.game.env.scrcpy_driver import ScrcpyClient
@@ -21,8 +22,7 @@ from domains.game.profile import GameProfile, load_game_profile
 from domains.game.tools.atomic import build_atomic_game_tools
 from domains.game.tools.controller_tools import (
     build_atomic_fallback_tools,
-    build_gui_controller_tool,
-    build_navigation_controller_tool,
+    build_delegate_task_tool,
     build_observe_screen_tool,
     build_update_plan_tool,
 )
@@ -41,6 +41,7 @@ def create_game_domain(
     include_visual_controller: bool = True,
     scrcpy_client: ScrcpyClient | None = None,
     jev_client: JevDecisionClient | None = None,
+    tactical_policy: TacticalPolicy | None = None,
 ) -> DomainExtension:
     """Builds the complete Game Domain extension without leaking game specifics into Agent Core."""
     tools = build_atomic_game_tools(env, perception)
@@ -55,9 +56,12 @@ def create_game_domain(
             )
         )
     if scrcpy_client is not None and jev_client is not None:
-        tools.append(build_gui_controller_tool(scrcpy_client=scrcpy_client, jev_client=jev_client))
         tools.append(
-            build_navigation_controller_tool(scrcpy_client=scrcpy_client, jev_client=jev_client)
+            build_delegate_task_tool(
+                scrcpy_client=scrcpy_client,
+                jev_client=jev_client,
+                policy=tactical_policy,
+            )
         )
     return DomainExtension(
         name="game",
@@ -68,7 +72,7 @@ def create_game_domain(
         permission_rules=[game_high_risk_permission_rule],
         metadata={
             "include_visual_controller": include_visual_controller,
-            "live_dual_controllers": scrcpy_client is not None and jev_client is not None,
+            "live_tactical_controller": scrcpy_client is not None and jev_client is not None,
         },
     )
 
@@ -79,6 +83,7 @@ def create_live_autonomous_game_domain(
     jev_client: JevDecisionClient,
     blob_store: BlobStore,
     profile: str | Path | GameProfile | None = None,
+    tactical_policy: TacticalPolicy | None = None,
     sash_manager: SashMemoryManager | None = None,
     topology_memory: SemanticTopologyMemory | None = None,
     include_atomic_fallbacks: bool = True,
@@ -86,7 +91,7 @@ def create_live_autonomous_game_domain(
     """
     Builds a zero-code-pluggable System Two Autonomous Game Domain driven entirely by `GameProfile`:
     - Four-layer memory (Working State + SASH Visual Milestones + Profile Semantic Topology + Episodic SQLite)
-    - Peer System One controllers (`run_gui_controller` & `run_navigation_controller`)
+    - Unified two-layer System One (`delegate_task` -> S1-A `TacticalPolicy` + S1-B `WaypointWalkController`)
     - Profile-driven scene observer (`observe_screen`), explicit checklist (`update_plan`), and atomic fallbacks
     """
     active_profile = load_game_profile(profile)
@@ -102,16 +107,10 @@ def create_live_autonomous_game_domain(
             profile=active_profile,
         ),
         build_update_plan_tool(sash_manager=sash),
-        build_gui_controller_tool(
+        build_delegate_task_tool(
             scrcpy_client=scrcpy_client,
             jev_client=jev_client,
-            blob_store=blob_store,
-            sash_manager=sash,
-            profile=active_profile,
-        ),
-        build_navigation_controller_tool(
-            scrcpy_client=scrcpy_client,
-            jev_client=jev_client,
+            policy=tactical_policy,
             blob_store=blob_store,
             sash_manager=sash,
             profile=active_profile,

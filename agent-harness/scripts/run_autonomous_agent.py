@@ -38,6 +38,7 @@ from domains.game.env.scrcpy_driver import ScrcpyClient, ScrcpyVideoRecorder
 from domains.game.memory.sash_memory import SashMemoryManager
 from domains.game.memory.topology_memory import EpisodicPlaybookMemory, SemanticTopologyMemory
 from domains.game.profile import load_game_profile
+from evals.trace_inspector import render_trace_inspector_html
 from evals.trajectory_viewer import render_trajectory_html
 from models.llm.anthropic_adapter import AnthropicMessagesAdapter
 from models.llm.openai_adapter import OpenAIModelAdapter
@@ -82,6 +83,8 @@ async def run_live_autonomous(
     model_override: str | None,
     max_steps: int,
     timeout_s: float,
+    min_duration_s: float = 0.0,
+    max_tokens: int = 1_000_000,
     record_video: str | None = None,
     record_fps: int = 20,
 ) -> None:
@@ -150,7 +153,13 @@ async def run_live_autonomous(
             )
 
         session = Session(domain=domain.name, task=task)
-        budget = Budget(max_steps=max_steps, max_wall_seconds=timeout_s)
+        if min_duration_s > 0:
+            session.state["min_run_seconds"] = float(min_duration_s)
+        budget = Budget(
+            max_steps=max_steps,
+            max_wall_seconds=timeout_s,
+            max_tokens=max_tokens,
+        )
         cancel = CancellationToken()
 
         recorder: ScrcpyVideoRecorder | None = None
@@ -169,9 +178,12 @@ async def run_live_autonomous(
             ws = sash_mgr.get_state(sess.state)
             last_ev = sess.events[-1] if sess.events else None
             preview = last_ev.message.text.splitlines()[0][:100] if last_ev else ""
+            elapsed = int(budget.elapsed_seconds)
+            timer_tag = f" t={elapsed}s/{int(min_duration_s)}s" if min_duration_s > 0 else f" t={elapsed}s"
             print(
-                f"  [S2 STEP {step_num:02d}] scene={ws.current_scene:14s} "
-                f"upper_ms={len(ws.milestones)} | {preview}"
+                f"  [S2 STEP {step_num:02d}{timer_tag}] scene={ws.current_scene:14s} "
+                f"upper_ms={len(ws.milestones)} | {preview}",
+                flush=True,
             )
 
         try:
@@ -223,6 +235,8 @@ async def run_live_autonomous(
         print(f"[OK] Saved full trace -> {trace_out}")
         traj_html = render_trajectory_html(trace_out)
         print(f"[OK] Rendered 2D trajectory HTML -> {traj_html}")
+        insp_html = render_trace_inspector_html(trace_out, db_path=run_dir / "memory.db")
+        print(f"[OK] Rendered visual trace inspector HTML -> {insp_html}")
 
 
 def main() -> None:
@@ -241,6 +255,13 @@ def main() -> None:
     parser.add_argument("--max-steps", type=int, default=40)
     parser.add_argument("--timeout", type=float, default=360.0)
     parser.add_argument(
+        "--min-duration",
+        type=float,
+        default=0.0,
+        help="Minimum wall-clock seconds to keep playing before allowing System Two to finish",
+    )
+    parser.add_argument("--max-tokens", type=int, default=1_000_000)
+    parser.add_argument(
         "--record",
         default=None,
         help="Optional MP4 output path to record live gameplay (or 'auto' for runs/autonomous_s2/<session_id>.mp4)",
@@ -256,6 +277,8 @@ def main() -> None:
             model_override=args.model,
             max_steps=args.max_steps,
             timeout_s=args.timeout,
+            min_duration_s=args.min_duration,
+            max_tokens=args.max_tokens,
             record_video=args.record,
             record_fps=args.record_fps,
         )

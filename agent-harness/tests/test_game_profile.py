@@ -6,7 +6,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from domains.game.controller.gui_controller import GuiController, GuiGoal
+from domains.game.controller.tactical_controller import TacticalController
+from domains.game.controller.tactical_policy import JevTacticalPolicy, TacticalTaskSpec
 from domains.game.domain import create_live_autonomous_game_domain
 from domains.game.env.scrcpy_driver import ScrcpyFrame
 from domains.game.memory.topology_memory import SemanticTopologyMemory
@@ -91,18 +92,18 @@ def test_motion_estimator_picks_up_profile_banner_config() -> None:
     assert est_g.banner_config["enabled"] is False
 
 
-def test_gui_goal_inherits_profile_popup_hints() -> None:
+def test_tactical_task_inherits_profile_popup_hints() -> None:
     p = load_game_profile("last_asylum")
-    goal = GuiGoal(
+    task = TacticalTaskSpec(
         objective="Claim offline income",
         target_description="yellow claim button",
         completion_criteria="popup closed",
+        mode="ui",
         popup_examples_hint=p.perception.popup_examples_hint,
         popup_close_hint=p.perception.popup_close_hint,
     )
-    assert "离線" not in goal.popup_examples_hint or True  # prose only
-    assert "领取" in goal.popup_close_hint
-    assert "离线收入" in goal.popup_examples_hint
+    assert "领取" in task.popup_close_hint
+    assert "离线收入" in task.popup_examples_hint
 
 
 def test_live_domain_metadata_and_instructions_follow_profile(tmp_path: Path) -> None:
@@ -146,18 +147,18 @@ def test_semantic_topology_memory_renders_from_profile() -> None:
     assert "copper_coins" not in txt_g
 
 
-def test_gui_controller_accepts_custom_profile_hints(tmp_path: Path) -> None:
-    # Ensure GuiGoal carries overridden hints without touching Jev (construct only)
-    goal = GuiGoal(
+def test_tactical_controller_accepts_custom_profile_hints(tmp_path: Path) -> None:
+    task = TacticalTaskSpec(
         objective="x",
         target_description="y",
         completion_criteria="z",
+        mode="ui",
         popup_examples_hint="a modal notice",
         popup_close_hint="the OK button",
     )
-    ctrl = GuiController(
+    ctrl = TacticalController(
         scrcpy_client=_NullScrcpy(),  # type: ignore[arg-type]
-        jev_client=_NullJev(),  # type: ignore[arg-type]
-        gui_goal=goal,
+        policy=JevTacticalPolicy(_NullJev()),  # type: ignore[arg-type]
+        task=task,
     )
-    assert ctrl.gui_goal.popup_close_hint == "the OK button"
+    assert ctrl.task.popup_close_hint == "the OK button"

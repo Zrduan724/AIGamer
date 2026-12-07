@@ -92,6 +92,7 @@ class AnthropicMessagesAdapter(ModelAdapter):
     ) -> dict[str, Any]:
         system_blocks: list[dict[str, Any]] = []
         conv: list[dict[str, Any]] = []
+        seen_tool_use_ids: set[str] = set()
 
         def _append_msg(role: str, blocks: list[dict[str, Any]]) -> None:
             if not blocks:
@@ -113,7 +114,7 @@ class AnthropicMessagesAdapter(ModelAdapter):
                 continue
 
             if msg.role == "tool":
-                # Anthropic carries tool_result inside a `user` turn; images are supported directly inside content!
+                # Anthropic/Gemini bridges reject orphaned tool_result blocks whose tool_use was compacted away.
                 tr_content: list[dict[str, Any]] = []
                 if msg.text:
                     tr_content.append({"type": "text", "text": msg.text})
@@ -131,16 +132,23 @@ class AnthropicMessagesAdapter(ModelAdapter):
                                 },
                             }
                         )
-                _append_msg(
-                    "user",
-                    [
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": msg.tool_call_id or "call_0",
-                            "content": tr_content or [{"type": "text", "text": "(empty)"}],
-                        }
-                    ],
-                )
+                tc_id = msg.tool_call_id or "call_0"
+                if tc_id in seen_tool_use_ids:
+                    _append_msg(
+                        "user",
+                        [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": tc_id,
+                                "content": tr_content or [{"type": "text", "text": "(empty)"}],
+                            }
+                        ],
+                    )
+                else:
+                    fallback_blocks: list[dict[str, Any]] = [
+                        {"type": "text", "text": f"[Historical tool output ({msg.tool_name or tc_id})]"}
+                    ] + tr_content
+                    _append_msg("user", fallback_blocks)
                 continue
 
             if msg.role == "assistant":
@@ -148,6 +156,7 @@ class AnthropicMessagesAdapter(ModelAdapter):
                 if msg.text:
                     blocks.append({"type": "text", "text": msg.text})
                 for tc in msg.tool_calls:
+                    seen_tool_use_ids.add(tc.id)
                     blocks.append(
                         {
                             "type": "tool_use",

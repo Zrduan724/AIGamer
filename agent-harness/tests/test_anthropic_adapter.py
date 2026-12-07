@@ -79,8 +79,13 @@ def test_anthropic_adapter_parses_thinking_text_and_tool_calls() -> None:
             {
                 "type": "tool_use",
                 "id": "call_99",
-                "name": "run_navigation_controller",
-                "input": {"mode": "walk_to_point", "target_x_norm": 0.62, "target_y_norm": 0.44},
+                "name": "delegate_task",
+                "input": {
+                    "objective": "Collect floor copper coins",
+                    "target_description": "brown copper coin stack",
+                    "completion_criteria": "No visible copper coins remain",
+                    "waypoints": [[0.62, 0.44]],
+                },
             },
         ],
         "usage": {"input_tokens": 500, "output_tokens": 120, "cache_read_input_tokens": 300},
@@ -91,4 +96,26 @@ def test_anthropic_adapter_parses_thinking_text_and_tool_calls() -> None:
     assert "走廊右侧有一堆铜币" in resp.text
     assert resp.stop_reason == "tool_use"
     assert len(resp.tool_calls) == 1
-    assert resp.tool_calls[0].arguments["target_x_norm"] == 0.62
+    assert resp.tool_calls[0].arguments["waypoints"] == [[0.62, 0.44]]
+
+
+def test_anthropic_payload_downgrades_orphaned_tool_result_after_compaction() -> None:
+    """An orphaned tool_result without a preceding matching tool_use must be serialized as plain user text."""
+    adapter = AnthropicMessagesAdapter(
+        model="gemini-3.8-flash",
+        api_key="test-key",
+        base_url="https://example.com/anthropic",
+    )
+    msgs = [
+        Message.system("System"),
+        Message.user("Play for 10 minutes"),
+        Message.tool_result(
+            tool_call_id="compacted_tc_7",
+            tool_name="delegate_task",
+            text="Earlier result whose tool_use was compacted",
+        ),
+    ]
+    payload = adapter._to_anthropic_payload(msgs, None)
+    all_blocks = [b for m in payload["messages"] for b in m["content"]]
+    assert not any(b.get("type") == "tool_result" for b in all_blocks)
+    assert any("Earlier result" in b.get("text", "") for b in all_blocks)
