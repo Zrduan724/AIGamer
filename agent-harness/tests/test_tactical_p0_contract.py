@@ -1,0 +1,380 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+
+from core.budget import CancellationToken
+from core.events import EventTracer
+from core.subloop import run_subloop
+from domains.game.controller.jev_client import JevBox, JevDecisionClient, JevTacticalOutput
+from domains.game.controller.tactical_controller import TacticalController
+from domains.game.controller.tactical_policy import (
+    JevTacticalPolicy,
+    LocalTaskMemory,
+    TacticalDecision,
+    TacticalTaskSpec,
+)
+from domains.game.env.scrcpy_driver import ScrcpyFrame
+
+
+def _dummy_frame(value: int = 110) -> np.ndarray:
+    return np.full((1080, 496, 3), value, dtype=np.uint8)
+
+
+# --------------------------------------------------------------------------- #
+# 1. Goal-level multi-condition completion contract
+# --------------------------------------------------------------------------- #
+def test_completion_checks_render_all_of_and_any_of() -> None:
+    client = JevDecisionClient(api_key="test-key")
+    captured: list[dict[str, Any]] = []
+
+    def fake_post(payload: dict[str, Any]) -> dict[str, Any]:
+        captured.append(payload)
+        return {
+            "model": "jev-test",
+            "answers": {
+                "action": {"choice": "tap_target", "confidence": 0.9},
+                "goal_completed": {"noul": 0.1},
+                "target_visible": {"noul": 0.9},
+                "popup_blocking": {"noul": 0.05},
+                "target_is_risky": {"noul": 0.02},
+            },
+        }
+
+    client._post_json_sync = fake_post  # type: ignore[method-assign]
+
+    checks = ["mill panel is closed", "quest banner shows 3/3", "town overworld visible"]
+    client.decide_tactical_sync(
+        image_bytes=b"jpg",
+        objective="Finish lumber mill dispatch chain",
+        target_description="quest banner",
+        completion_criteria="quest claimed",
+        completion_checks=checks,
+        completion_mode="all",
+    )
+    all_instr = captured[-1]["questions"]["goal_completed"]["instructions"]
+    assert "ALL of the following must hold" in all_instr
+    for c in checks:
+        assert c in all_instr
+    assert captured[-1]["state"]["completion_criteria"].startswith("ALL of the following")
+
+    client.decide_tactical_sync(
+        image_bytes=b"jpg",
+        objective="Reach any valid end state",
+        target_description="quest banner",
+        completion_criteria="quest claimed",
+        completion_checks=["panel closed", "reward claimed"],
+        completion_mode="any",
+    )
+    any_instr = captured[-1]["questions"]["goal_completed"]["instructions"]
+    assert "AT LEAST ONE of the following must hold" in any_instr
+    assert "panel closed" in any_instr and "reward claimed" in any_instr
+
+
+def test_single_completion_criteria_still_used_when_checks_empty() -> None:
+    client = JevDecisionClient(api_key="test-key")
+    captured: list[dict[str, Any]] = []
+
+    client._post_json_sync = lambda payload: captured.append(payload) or {  # type: ignore[method-assign]
+        "answers": {
+            "action": {"choice": "wait", "confidence": 0.6},
+            "goal_completed": {"noul": 0.0},
+            "target_visible": {"noul": 0.0},
+            "popup_blocking": {"noul": 0.0},
+            "target_is_risky": {"noul": 0.0},
+        }
+    }
+    client.decide_tactical_sync(
+        image_bytes=b"jpg",
+        objective="obj",
+        target_description="tgt",
+        completion_criteria="legacy single condition",
+    )
+    assert "legacy single condition" in captured[-1]["questions"]["goal_completed"]["instructions"]
+
+
+# --------------------------------------------------------------------------- #
+# 2. Safe exploration action set
+# --------------------------------------------------------------------------- #
+def test_allowed_actions_include_safe_recovery_primitives() -> None:
+    spec = TacticalTaskSpec(
+        objective="escape unfamiliar panel",
+        target_description="unknown",
+        completion_criteria="panel closed",
+    )
+    acts = spec.allowed_actions()
+    assert "close_panel" in acts and "back" in acts
+
+    no_explore = TacticalTaskSpec(
+        objective="escape unfamiliar panel",
+        target_description="unknown",
+        completion_criteria="panel closed",
+        allow_exploration=False,
+    )
+    acts_no = no_explore.allowed_actions()
+    assert "close_panel" not in acts_no and "back" not in acts_no
+
+
+def test_ui_mode_keeps_movement_out_but_gains_recovery() -> None:
+    spec = TacticalTaskSpec(
+        objective="menu",
+        target_description="button",
+        completion_criteria="opened",
+        mode="ui",
+    )
+    acts = spec.allowed_actions()
+    assert "walk_to_target" not in acts
+    assert "tap_target" in acts
+    assert "close_panel" in acts and "back" in acts
+
+
+# --------------------------------------------------------------------------- #
+# 3. Risky target safety gate
+# --------------------------------------------------------------------------- #
+class _StubJev:
+    def __init__(self, output: JevTacticalOutput) -> None:
+        self.output = output
+
+    async def decide_tactical(self, **_: Any) -> JevTacticalOutput:
+        return self.output
+
+
+def test_risky_target_is_escalated_instead_of_tapped() -> None:
+    policy = JevTacticalPolicy(_StubJev(JevTacticalOutput(  # type: ignore[arg-type]
+        action="tap_target",
+        action_confidence=0.93,
+        target_visible_prob=0.95,
+        target_is_risky_prob=0.91,
+        target_box=JevBox(left=0.4, top=0.4, right=0.6, bottom=0.5, confidence=0.9),
+        decide_ms=90,
+    )))
+    spec = TacticalTaskSpec(
+        objective="tap the shop bundle",
+        target_description="limited-time bundle",
+        completion_criteria="purchased",
+    )
+    dec = asyncio.run(policy.decide(_dummy_frame(), spec, LocalTaskMemory()))
+    assert dec.kind == "escalate"
+    assert "risky_target_blocked" in dec.reason
+
+
+def test_safe_target_still_taps_normally() -> None:
+    policy = JevTacticalPolicy(_StubJev(JevTacticalOutput(  # type: ignore[arg-type]
+        action="tap_target",
+        action_confidence=0.93,
+        target_visible_prob=0.95,
+        target_is_risky_prob=0.03,
+        target_box=JevBox(left=0.4, top=0.4, right=0.6, bottom=0.5, confidence=0.9),
+        decide_ms=90,
+    )))
+    spec = TacticalTaskSpec(
+        objective="open quest banner",
+        target_description="quest banner",
+        completion_criteria="panel opened",
+    )
+    dec = asyncio.run(policy.decide(_dummy_frame(), spec, LocalTaskMemory()))
+    assert dec.kind == "tap"
+
+
+# --------------------------------------------------------------------------- #
+# 4. Unexpected UI transition -> treat as completion instead of grinding
+# --------------------------------------------------------------------------- #
+def test_unexpected_ui_transition_completes_when_target_vanishes() -> None:
+    policy = JevTacticalPolicy(_StubJev(JevTacticalOutput(  # type: ignore[arg-type]
+        action="scroll_down",
+        action_confidence=0.42,
+        target_visible_prob=0.05,
+        goal_completed_prob=0.20,
+        popup_blocking_prob=0.10,
+        decide_ms=80,
+    )))
+    memory = LocalTaskMemory()
+    memory.subactions_completed = 1
+    memory.unexpected_ui_transition = True
+    memory.steps_since_structural_change = 1
+
+    spec = TacticalTaskSpec(
+        objective="claim quest banner",
+        target_description="quest banner",
+        completion_criteria="banner claimed",
+        mode="ui",
+    )
+    dec = asyncio.run(policy.decide(_dummy_frame(), spec, memory))
+    assert dec.kind == "done"
+    assert "ui_transition_completed" in dec.reason
+
+
+def test_transition_done_rule_skips_when_jev_is_confident_about_next_step() -> None:
+    """A freshly opened panel where Jev confidently continues must not be mistaken for completion."""
+    policy = JevTacticalPolicy(_StubJev(JevTacticalOutput(  # type: ignore[arg-type]
+        action="tap_target",
+        action_confidence=0.92,
+        target_visible_prob=0.10,
+        goal_completed_prob=0.15,
+        popup_blocking_prob=0.10,
+        target_is_risky_prob=0.0,
+        target_box=JevBox(left=0.4, top=0.7, right=0.6, bottom=0.8, confidence=0.9),
+        decide_ms=80,
+    )))
+    memory = LocalTaskMemory()
+    memory.subactions_completed = 1
+    memory.unexpected_ui_transition = True
+    memory.steps_since_structural_change = 1
+
+    spec = TacticalTaskSpec(
+        objective="dispatch survivors",
+        target_description="dispatch button",
+        completion_criteria="dispatched",
+        mode="ui",
+    )
+    dec = asyncio.run(policy.decide(_dummy_frame(), spec, memory))
+    assert dec.kind == "tap"
+
+
+def test_transition_done_rule_requires_a_completed_subaction() -> None:
+    policy = JevTacticalPolicy(_StubJev(JevTacticalOutput(  # type: ignore[arg-type]
+        action="scroll_down",
+        action_confidence=0.42,
+        target_visible_prob=0.05,
+        goal_completed_prob=0.20,
+        popup_blocking_prob=0.10,
+        decide_ms=80,
+    )))
+    memory = LocalTaskMemory()
+    memory.subactions_completed = 0
+    memory.unexpected_ui_transition = True
+
+    spec = TacticalTaskSpec(
+        objective="claim quest banner",
+        target_description="quest banner",
+        completion_criteria="banner claimed",
+    )
+    dec = asyncio.run(policy.decide(_dummy_frame(), spec, memory))
+    assert dec.kind != "done"
+
+
+# --------------------------------------------------------------------------- #
+# 5. Controller: structural change detection + safe recovery handlers
+# --------------------------------------------------------------------------- #
+class _TransitionScrcpy:
+    """Canvas switches to a completely different image after the first tap."""
+
+    def __init__(self) -> None:
+        self.screen_width = 496
+        self.screen_height = 1080
+        self.taps: list[tuple[int, int]] = []
+        self.back_presses = 0
+        self._reads = 0
+        self._tapped = False
+
+    def get_latest_frame(self, *, copy: bool = True) -> ScrcpyFrame:
+        self._reads += 1
+        if self._tapped:
+            bgr = np.full((1080, 496, 3), 15, dtype=np.uint8)
+            bgr[400:700, 100:400] = 220
+        else:
+            rng = np.random.default_rng(3)
+            bgr = np.full((1080, 496, 3), 120, dtype=np.uint8)
+            for _ in range(200):
+                cv2.circle(
+                    bgr,
+                    (int(rng.integers(20, 470)), int(rng.integers(100, 980))),
+                    int(rng.integers(5, 15)),
+                    (200, 90, 40),
+                    -1,
+                )
+        return ScrcpyFrame(bgr=bgr, width=496, height=1080, timestamp=0.0, frame_index=self._reads)
+
+    def tap(self, x: int, y: int, **_: Any) -> None:
+        self.taps.append((x, y))
+        self._tapped = True
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, **_: Any) -> None:
+        pass
+
+    def press_back(self) -> None:
+        self.back_presses += 1
+
+    def inject_touch(self, action: int, x: int, y: int, **_: Any) -> None:
+        pass
+
+
+class _ScriptedPolicy:
+    name = "scripted"
+
+    def __init__(self, decisions: list[TacticalDecision]) -> None:
+        self.decisions = decisions
+        self.calls = 0
+
+    async def decide(self, *_: Any) -> TacticalDecision:
+        idx = min(self.calls, len(self.decisions) - 1)
+        self.calls += 1
+        return self.decisions[idx]
+
+
+def test_structural_change_after_tap_flags_unexpected_transition() -> None:
+    scrcpy = _TransitionScrcpy()
+    policy = _ScriptedPolicy([
+        TacticalDecision(kind="tap", tap_norm=(0.5, 0.5), confidence=0.9, reason="open quest"),
+        TacticalDecision(kind="wait", confidence=0.5, reason="observe new screen"),
+        TacticalDecision(kind="done", confidence=0.95, goal_completed_prob=0.95, reason="done"),
+    ])
+    task = TacticalTaskSpec(
+        objective="open quest panel",
+        target_description="quest banner",
+        completion_criteria="panel opened",
+    )
+    ctrl = TacticalController(scrcpy_client=scrcpy, policy=policy, task=task)  # type: ignore[arg-type]
+
+    async def _run() -> Any:
+        from core.budget import Budget
+
+        res = await run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=5,
+            timeout_seconds=20.0,
+            parent_budget=Budget(max_steps=5, max_wall_seconds=20.0),
+        )
+        return res
+
+    res = asyncio.run(_run())
+    assert res.status == "success"
+    assert ctrl.memory.structural_changes >= 1
+    assert ctrl.memory.unexpected_ui_transition is True
+
+
+def test_back_action_presses_back_and_respects_recovery_cap() -> None:
+    scrcpy = _TransitionScrcpy()
+    policy = _ScriptedPolicy([TacticalDecision(kind="back", confidence=0.9, reason="escape panel")] * 10)
+    task = TacticalTaskSpec(
+        objective="escape unfamiliar panel",
+        target_description="unknown panel",
+        completion_criteria="back on gameplay",
+        max_recovery_actions=2,
+    )
+    ctrl = TacticalController(scrcpy_client=scrcpy, policy=policy, task=task)  # type: ignore[arg-type]
+
+    async def _run() -> Any:
+        from core.budget import Budget
+
+        return await run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=6,
+            timeout_seconds=20.0,
+            parent_budget=Budget(max_steps=6, max_wall_seconds=20.0),
+        )
+
+    res = asyncio.run(_run())
+    assert res.status == "escalated"
+    assert "recovery_action_cap_reached" in res.reason
+    assert scrcpy.back_presses == 2

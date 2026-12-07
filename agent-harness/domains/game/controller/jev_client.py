@@ -7,7 +7,6 @@ import os
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -67,32 +66,19 @@ class JevBox(BaseModel):
         return max(0.0, self.bottom - self.top)
 
 
-class JevNavDecision(BaseModel):
-    """Structured output returned by one parallel Jev System One fan-out call."""
+class JevTacticalOutput(BaseModel):
+    """Unified single-call Jev fan-out output for S1-A tactical control (UI + spatial walking + exploration)."""
 
-    direction: str
-    direction_confidence: float = 0.0
-    direction_probabilities: dict[str, float] = Field(default_factory=dict)
-    step_pace: str = "cautious"  # cruise | cautious | nudge
-    step_pace_confidence: float = 0.0
-    target_visible_prob: float = 0.0
-    reached_target_prob: float = 0.0
-    popup_blocking_prob: float = 0.0
-    target_box: JevBox | None = None
-    decide_ms: int = 0
-    model: str = ""
-    usage: dict[str, Any] = Field(default_factory=dict)
-
-
-class JevGuiDecision(BaseModel):
-    """Structured output returned by one parallel Jev System One GUI fan-out call."""
-
-    action: str  # click_target | dismiss_popup | scroll_down | scroll_up | wait | done | escalate
+    action: str  # walk_to_target | tap_target | dismiss_popup | explore_direction | scroll_down | scroll_up | wait | done | escalate
     action_confidence: float = 0.0
     action_probabilities: dict[str, float] = Field(default_factory=dict)
+    explore_direction: str = "escalate"  # move_N..move_NW | escalate
+    explore_direction_confidence: float = 0.0
+    explore_direction_probabilities: dict[str, float] = Field(default_factory=dict)
     goal_completed_prob: float = 0.0
     target_visible_prob: float = 0.0
     popup_blocking_prob: float = 0.0
+    target_is_risky_prob: float = 0.0
     target_box: JevBox | None = None
     popup_close_box: JevBox | None = None
     decide_ms: int = 0
@@ -100,21 +86,39 @@ class JevGuiDecision(BaseModel):
     usage: dict[str, Any] = Field(default_factory=dict)
 
 
-DEFAULT_GUI_ACTION_CRITERIA: dict[str, str] = {
-    "click_target": "The requested UI button, icon, entry, or tab is clearly visible and should be tapped now.",
-    "dismiss_popup": "A modal popup, reward overlay, confirmation dialog, or story dialogue blocks the goal and should be dismissed/claimed first.",
-    "scroll_down": "A scrollable panel or list is open, and the desired item is likely further down (swipe upward to reveal lower items).",
-    "scroll_up": "A scrollable panel or list is open, and the desired item is likely further up (swipe downward to reveal upper items).",
+DEFAULT_TACTICAL_ACTION_CRITERIA: dict[str, str] = {
+    "walk_to_target": (
+        "The desired floor item, NPC, doorway, or world object is visible on the map and the player "
+        "character should walk to it using the virtual joystick."
+    ),
+    "tap_target": (
+        "The desired UI button, icon, building bubble, menu entry, or interactive label is visible "
+        "and should be tapped directly."
+    ),
+    "dismiss_popup": (
+        "A modal popup, reward overlay, notice dialog, or story dialogue is covering the screen and "
+        "should be claimed/dismissed so gameplay can continue."
+    ),
+    "explore_direction": (
+        "The target is not currently visible on the map (or is behind a doorway/corridor), so the "
+        "character should walk along an open unblocked compass arrow to explore and bring it into view."
+    ),
+    "scroll_down": "A scrollable UI list/panel is open and the target item is likely further down.",
+    "scroll_up": "A scrollable UI list/panel is open and the target item is likely further up.",
+    "close_panel": (
+        "An unfamiliar panel, sub-screen, or dialog is open and none of the expected target elements are "
+        "visible; close it via its X / close button to return to a known screen."
+    ),
+    "back": (
+        "An unfamiliar nested screen or overlay is open and the safest recovery is the system back action "
+        "(returns to the previous screen)."
+    ),
     "wait": "The screen is mid-transition, loading, or playing an animation; wait briefly.",
-    "done": "The goal completion condition is already satisfied on screen.",
-    "escalate": "Unexpected state or error that cannot be resolved with the available UI actions.",
-}
-
-
-DEFAULT_STEP_PACE_CRITERIA: dict[str, str] = {
-    "cruise": "Wide open floor ahead along the chosen arrow with no nearby walls, doorways, or tables blocking the path, and the target is still far away.",
-    "cautious": "Moderate clearance or passing near furniture, doorways, room corners, or mid-range target; take a short controlled step.",
-    "nudge": "Very close to the target, squeezing through a narrow doorway, or right beside a wall/obstacle; make a tiny precise micro-adjustment.",
+    "done": "The task completion criteria are already fully satisfied on screen.",
+    "escalate": (
+        "The task faces a genuine strategic impasse (requires high-level choice, rare-currency decision, "
+        "unexpected scene, or unresolvable blocker) that must be returned to System Two."
+    ),
 }
 
 
@@ -127,18 +131,15 @@ DEFAULT_DIRECTION_CRITERIA: dict[str, str] = {
     "move_SW": "Arrow 6:SW pointing down-left",
     "move_W": "Arrow 7:W pointing left",
     "move_NW": "Arrow 8:NW pointing up-left",
-    "escalate": "Path is completely blocked, no valid direction exists, or a popup blocks gameplay",
+    "escalate": "Every direction is completely blocked by walls/obstacles",
 }
 
 
 class JevDecisionClient:
     """
-    Zero-fine-tuning System One visual decision client for TypeSafe Jev API.
+    Zero-fine-tuning System One visual perception & tactical decision client for TypeSafe Jev API.
 
-    Uses Speculative Fan-out (1 HTTP call -> parallel Choice + Noul + Box answers):
-      - Choice: `direction` (8 compass directions + escalate, with calibrated probabilities)
-      - Noul:   `target_visible`, `reached_target`, `popup_blocking`
-      - Box:    `target_box` (normalized [left, top, right, bottom] for precise steering / arrival)
+    Uses Speculative Fan-out (1 HTTP call -> parallel Choice + Noul + Box answers).
     """
 
     def __init__(
@@ -181,167 +182,6 @@ class JevDecisionClient:
             err_body = exc.read().decode("utf-8", errors="ignore")
             raise RuntimeError(f"Jev API HTTP {exc.code}: {err_body}") from exc
 
-    def decide_navigation_sync(
-        self,
-        *,
-        image_bytes: bytes,
-        image_format: str = "jpg",
-        goal: str,
-        target_description: str,
-        motion_feedback: dict[str, Any] | None = None,
-        offscreen_hint: str = "",
-        popup_examples_hint: str = "reward overlays, confirmation dialogs, or blocking story dialogues",
-        include_box: bool = True,
-        reference_image: tuple[bytes, str] | None = None,
-    ) -> JevNavDecision:
-        """
-        Execute a single parallel Jev System One call for joystick navigation.
-        """
-        t0 = time.monotonic()
-        screen_key = "frame-current"
-        assets: dict[str, Any] = {
-            screen_key: {
-                "type": "image",
-                "format": image_format.lower(),
-                "data_base64": base64.b64encode(image_bytes).decode("ascii"),
-            }
-        }
-        state: dict[str, Any] = {
-            "screen": screen_key,
-            "goal": goal,
-        }
-        if motion_feedback:
-            state["motion_feedback"] = motion_feedback
-        if offscreen_hint:
-            state["offscreen_hint"] = offscreen_hint
-        if reference_image is not None:
-            ref_bytes, ref_fmt = reference_image
-            ref_key = "target-reference"
-            assets[ref_key] = {
-                "type": "image",
-                "format": ref_fmt.lower(),
-                "data_base64": base64.b64encode(ref_bytes).decode("ascii"),
-            }
-            state["target_reference_image"] = ref_key
-
-        dir_instructions = (
-            f"Looking at the 8-direction compass arrows centered on the player character in `screen`, "
-            f"choose the arrow that moves the player toward: {goal}. "
-            f"Avoid walls, furniture, tables, and any red (X) blocked directions. "
-            f"If the target is not currently visible in `screen`, follow `offscreen_hint` toward open corridors or doorways."
-        )
-
-        questions: dict[str, Any] = {
-            "direction": {
-                "type": "choice",
-                "instructions": dir_instructions,
-                "criteria": DEFAULT_DIRECTION_CRITERIA,
-            },
-            "step_pace": {
-                "type": "choice",
-                "instructions": (
-                    "Based on clearance along the chosen movement path and distance to the target in `screen`, "
-                    "choose how long/fast the next bounded movement chunk should be."
-                ),
-                "criteria": DEFAULT_STEP_PACE_CRITERIA,
-            },
-            "target_visible": {
-                "type": "noul",
-                "instructions": f"Is {target_description} clearly visible in `screen`?",
-            },
-            "reached_target": {
-                "type": "noul",
-                "instructions": (
-                    f"Is the player character at the center of the compass already standing right next to "
-                    f"or touching {target_description} in `screen`?"
-                ),
-            },
-            "popup_blocking": {
-                "type": "noul",
-                "instructions": (
-                    f"Is a full-screen modal popup or blocking dialog ({popup_examples_hint}) currently "
-                    "blocking normal character movement in `screen`?"
-                ),
-            },
-        }
-        if include_box:
-            questions["target_box"] = {
-                "type": "box",
-                "instructions": f"{target_description} in `screen`",
-            }
-
-        payload = {
-            "model": self.model,
-            "state": state,
-            "assets": assets,
-            "questions": questions,
-        }
-
-        raw = self._post_json_sync(payload)
-        decide_ms = max(1, int((time.monotonic() - t0) * 1000))
-        answers = raw.get("answers", {})
-
-        dir_ans = answers.get("direction", {})
-        pace_ans = answers.get("step_pace", {})
-        vis_ans = answers.get("target_visible", {})
-        reach_ans = answers.get("reached_target", {})
-        pop_ans = answers.get("popup_blocking", {})
-        box_ans = answers.get("target_box", {})
-
-        parsed_box: JevBox | None = None
-        if isinstance(box_ans, dict) and isinstance(box_ans.get("box"), dict):
-            b = box_ans["box"]
-            parsed_box = JevBox(
-                left=float(b["left"]),
-                top=float(b["top"]),
-                right=float(b["right"]),
-                bottom=float(b["bottom"]),
-                confidence=float(box_ans.get("confidence", 0.0)),
-            )
-
-        return JevNavDecision(
-            direction=str(dir_ans.get("choice", "escalate")),
-            direction_confidence=float(dir_ans.get("confidence", 0.0)),
-            direction_probabilities={
-                str(k): float(v) for k, v in (dir_ans.get("probabilities") or {}).items()
-            },
-            step_pace=str(pace_ans.get("choice", "cautious")),
-            step_pace_confidence=float(pace_ans.get("confidence", 0.0)),
-            target_visible_prob=float(vis_ans.get("noul", 0.0)),
-            reached_target_prob=float(reach_ans.get("noul", 0.0)),
-            popup_blocking_prob=float(pop_ans.get("noul", 0.0)),
-            target_box=parsed_box,
-            decide_ms=decide_ms,
-            model=str(raw.get("model", self.model)),
-            usage=dict(raw.get("usage") or {}),
-        )
-
-    async def decide_navigation(
-        self,
-        *,
-        image_bytes: bytes,
-        image_format: str = "jpg",
-        goal: str,
-        target_description: str,
-        motion_feedback: dict[str, Any] | None = None,
-        offscreen_hint: str = "",
-        popup_examples_hint: str = "reward overlays, confirmation dialogs, or blocking story dialogues",
-        include_box: bool = True,
-        reference_image: tuple[bytes, str] | None = None,
-    ) -> JevNavDecision:
-        return await asyncio.to_thread(
-            self.decide_navigation_sync,
-            image_bytes=image_bytes,
-            image_format=image_format,
-            goal=goal,
-            target_description=target_description,
-            motion_feedback=motion_feedback,
-            offscreen_hint=offscreen_hint,
-            popup_examples_hint=popup_examples_hint,
-            include_box=include_box,
-            reference_image=reference_image,
-        )
-
     @staticmethod
     def _parse_box(box_ans: Any) -> JevBox | None:
         if isinstance(box_ans, dict) and isinstance(box_ans.get("box"), dict):
@@ -355,7 +195,7 @@ class JevDecisionClient:
             )
         return None
 
-    def decide_gui_sync(
+    def decide_tactical_sync(
         self,
         *,
         image_bytes: bytes,
@@ -363,21 +203,51 @@ class JevDecisionClient:
         objective: str,
         target_description: str,
         completion_criteria: str,
+        completion_checks: list[str] | None = None,
+        completion_mode: str = "all",
+        allow_risky_targets: bool = False,
         allowed_actions: list[str] | None = None,
-        recent_actions: list[str] | None = None,
+        tactical_state: dict[str, Any] | None = None,
         hint: str = "",
         popup_examples_hint: str = "reward overlays, confirmation dialogs, notices, or story dialogues",
         popup_close_hint: str = (
             "the primary claim/confirm/close button (such as 'Confirm', 'Claim', 'OK', 'X', or tap-to-continue area)"
         ),
+        include_explore_direction: bool = True,
         reference_image: tuple[bytes, str] | None = None,
-    ) -> JevGuiDecision:
+        start_image: tuple[bytes, str] | None = None,
+        compass_image: tuple[bytes, str] | None = None,
+    ) -> JevTacticalOutput:
         """
-        Execute a single parallel Jev System One fan-out call for discrete GUI control:
-          - Choice: `action` (click_target / dismiss_popup / scroll_down / scroll_up / wait / done / escalate)
-          - Noul:   `goal_completed`, `target_visible`, `popup_blocking`
+        Execute one parallel Jev System One fan-out call for unified tactical control:
+          - Choice: `action` (walk_to_target / tap_target / dismiss_popup / explore_direction / scroll / wait / close_panel / back / done / escalate)
+          - Choice (optional): `explore_direction` (8 compass directions for off-screen navigation/corridor search)
+          - Noul:   `goal_completed`, `target_visible`, `popup_blocking`, `target_is_risky`
           - Box:    `target_box`, `popup_close_box`
+
+        Completion contract: `completion_checks` (multi-condition goal-level criteria) takes
+        precedence over the legacy single `completion_criteria` string. `completion_mode="all"`
+        requires every check; `"any"` requires at least one.
+
+        Visual assets are cleanly separated:
+          - `screen` (`frame-current`): clean live frame (optionally with subtle coordinate grid) for box localization & completion check.
+          - `start_screen` (`frame-start`, optional): clean initial frame at task start for before/after delta verification (pickups, coin counter increase, position shift).
+          - `compass_screen` (`frame-compass`, optional): compass-annotated frame centered on avatar used exclusively for `explore_direction`.
         """
+        # Goal-level multi-condition completion contract
+        checks = [c.strip() for c in (completion_checks or []) if c and c.strip()]
+        if checks:
+            joiner = " AND " if completion_mode != "any" else " OR "
+            criteria_text = joiner.join(f"({c})" for c in checks)
+            criteria_label = (
+                f"ALL of the following must hold: {criteria_text}"
+                if completion_mode != "any"
+                else f"AT LEAST ONE of the following must hold: {criteria_text}"
+            )
+        else:
+            criteria_text = completion_criteria
+            criteria_label = completion_criteria
+
         t0 = time.monotonic()
         screen_key = "frame-current"
         assets: dict[str, Any] = {
@@ -390,10 +260,28 @@ class JevDecisionClient:
         state: dict[str, Any] = {
             "screen": screen_key,
             "objective": objective,
-            "completion_criteria": completion_criteria,
+            "completion_criteria": criteria_label,
         }
-        if recent_actions:
-            state["recent_actions"] = recent_actions[-5:]
+        if start_image is not None:
+            start_bytes, start_fmt = start_image
+            start_key = "frame-start"
+            assets[start_key] = {
+                "type": "image",
+                "format": start_fmt.lower(),
+                "data_base64": base64.b64encode(start_bytes).decode("ascii"),
+            }
+            state["start_screen"] = start_key
+        if compass_image is not None:
+            compass_bytes, compass_fmt = compass_image
+            compass_key = "frame-compass"
+            assets[compass_key] = {
+                "type": "image",
+                "format": compass_fmt.lower(),
+                "data_base64": base64.b64encode(compass_bytes).decode("ascii"),
+            }
+            state["compass_screen"] = compass_key
+        if tactical_state:
+            state["tactical_memory"] = tactical_state
         if hint:
             state["hint"] = hint
         if reference_image is not None:
@@ -407,44 +295,85 @@ class JevDecisionClient:
             state["target_reference_image"] = ref_key
 
         criteria = (
-            {k: DEFAULT_GUI_ACTION_CRITERIA[k] for k in allowed_actions if k in DEFAULT_GUI_ACTION_CRITERIA}
+            {
+                k: DEFAULT_TACTICAL_ACTION_CRITERIA[k]
+                for k in allowed_actions
+                if k in DEFAULT_TACTICAL_ACTION_CRITERIA
+            }
             if allowed_actions
-            else dict(DEFAULT_GUI_ACTION_CRITERIA)
+            else dict(DEFAULT_TACTICAL_ACTION_CRITERIA)
         )
+
+        hint_clause = f" Tactical hint: {hint}." if hint else ""
+        compare_clause = (
+            " Compare `start_screen` (when this subtask began) against `screen` (now) — check "
+            "whether target items disappeared, top HUD counters increased, or the character reached the goal."
+            if start_image is not None
+            else ""
+        )
+        memory_clause = (
+            " Also consider `tactical_memory` (completed sub-actions, net displacement, recent actions, blocked directions, and last_note)."
+            if tactical_state
+            else ""
+        )
+        compass_ref = "`compass_screen`" if compass_image is not None else "`screen`"
 
         questions: dict[str, Any] = {
             "action": {
                 "type": "choice",
                 "instructions": (
-                    f"Look at the mobile game screenshot in `screen`. The user's UI objective is: {objective}. "
-                    f"Completion criteria: {completion_criteria}. "
-                    f"Choose the single best next discrete UI action."
+                    f"Look at the mobile game screenshot in `screen`. Tactical objective: {objective}. "
+                    f"Completion criteria: {criteria_label}.{hint_clause}{compare_clause}{memory_clause} "
+                    f"Choose the single best next action to finish the task autonomously."
                 ),
                 "criteria": criteria,
             },
             "goal_completed": {
                 "type": "noul",
-                "instructions": f"Is the following completion condition already satisfied in `screen`: {completion_criteria}?",
+                "instructions": (
+                    f"Is the completion condition already fully satisfied in `screen`: {criteria_label}?"
+                    f"{compare_clause}{memory_clause}"
+                ),
             },
             "target_visible": {
                 "type": "noul",
-                "instructions": f"Is {target_description} clearly visible and tappable in `screen`?",
+                "instructions": f"Is {target_description} clearly visible in `screen`?{hint_clause}",
             },
             "popup_blocking": {
                 "type": "noul",
                 "instructions": (
-                    f"Is a modal popup or blocking overlay ({popup_examples_hint}) currently covering `screen`?"
+                    f"Is a modal popup, reward overlay, notice, or blocking story dialogue ({popup_examples_hint}) "
+                    "currently covering `screen`?"
+                ),
+            },
+            "target_is_risky": {
+                "type": "noul",
+                "instructions": (
+                    f"Does {target_description} in `screen` lead to real-money purchase, recharge, gacha/card-pull, "
+                    "premium-currency spending, or an irreversible resource-consuming action? "
+                    "Answer yes only if tapping it would spend money or rare currency."
                 ),
             },
             "target_box": {
                 "type": "box",
-                "instructions": f"{target_description} in `screen`",
+                "instructions": f"{target_description} in `screen`.{hint_clause}",
             },
             "popup_close_box": {
                 "type": "box",
                 "instructions": f"{popup_close_hint} on any active popup in `screen`",
             },
         }
+
+        if include_explore_direction and "explore_direction" in criteria:
+            questions["explore_direction"] = {
+                "type": "choice",
+                "instructions": (
+                    f"Looking at the 8-direction compass arrows centered on the player character in {compass_ref}, "
+                    f"choose an open, unblocked arrow that explores toward: {objective}.{hint_clause}{memory_clause} "
+                    f"Avoid walls, furniture, counters, and any red (X) blocked directions."
+                ),
+                "criteria": DEFAULT_DIRECTION_CRITERIA,
+            }
 
         payload = {
             "model": self.model,
@@ -457,19 +386,27 @@ class JevDecisionClient:
         answers = raw.get("answers", {})
 
         act_ans = answers.get("action", {})
+        dir_ans = answers.get("explore_direction", {})
         done_ans = answers.get("goal_completed", {})
         vis_ans = answers.get("target_visible", {})
         pop_ans = answers.get("popup_blocking", {})
+        risk_ans = answers.get("target_is_risky", {})
 
-        return JevGuiDecision(
+        return JevTacticalOutput(
             action=str(act_ans.get("choice", "escalate")),
             action_confidence=float(act_ans.get("confidence", 0.0)),
             action_probabilities={
                 str(k): float(v) for k, v in (act_ans.get("probabilities") or {}).items()
             },
+            explore_direction=str(dir_ans.get("choice", "escalate")),
+            explore_direction_confidence=float(dir_ans.get("confidence", 0.0)),
+            explore_direction_probabilities={
+                str(k): float(v) for k, v in (dir_ans.get("probabilities") or {}).items()
+            },
             goal_completed_prob=float(done_ans.get("noul", 0.0)),
             target_visible_prob=float(vis_ans.get("noul", 0.0)),
             popup_blocking_prob=float(pop_ans.get("noul", 0.0)),
+            target_is_risky_prob=0.0 if allow_risky_targets else float(risk_ans.get("noul", 0.0)),
             target_box=self._parse_box(answers.get("target_box")),
             popup_close_box=self._parse_box(answers.get("popup_close_box")),
             decide_ms=decide_ms,
@@ -477,7 +414,7 @@ class JevDecisionClient:
             usage=dict(raw.get("usage") or {}),
         )
 
-    async def decide_gui(
+    async def decide_tactical(
         self,
         *,
         image_bytes: bytes,
@@ -485,28 +422,40 @@ class JevDecisionClient:
         objective: str,
         target_description: str,
         completion_criteria: str,
+        completion_checks: list[str] | None = None,
+        completion_mode: str = "all",
+        allow_risky_targets: bool = False,
         allowed_actions: list[str] | None = None,
-        recent_actions: list[str] | None = None,
+        tactical_state: dict[str, Any] | None = None,
         hint: str = "",
         popup_examples_hint: str = "reward overlays, confirmation dialogs, notices, or story dialogues",
         popup_close_hint: str = (
             "the primary claim/confirm/close button (such as 'Confirm', 'Claim', 'OK', 'X', or tap-to-continue area)"
         ),
+        include_explore_direction: bool = True,
         reference_image: tuple[bytes, str] | None = None,
-    ) -> JevGuiDecision:
+        start_image: tuple[bytes, str] | None = None,
+        compass_image: tuple[bytes, str] | None = None,
+    ) -> JevTacticalOutput:
         return await asyncio.to_thread(
-            self.decide_gui_sync,
+            self.decide_tactical_sync,
             image_bytes=image_bytes,
             image_format=image_format,
             objective=objective,
             target_description=target_description,
             completion_criteria=completion_criteria,
+            completion_checks=completion_checks,
+            completion_mode=completion_mode,
+            allow_risky_targets=allow_risky_targets,
             allowed_actions=allowed_actions,
-            recent_actions=recent_actions,
+            tactical_state=tactical_state,
             hint=hint,
             popup_examples_hint=popup_examples_hint,
             popup_close_hint=popup_close_hint,
+            include_explore_direction=include_explore_direction,
             reference_image=reference_image,
+            start_image=start_image,
+            compass_image=compass_image,
         )
 
     def check_state_sync(

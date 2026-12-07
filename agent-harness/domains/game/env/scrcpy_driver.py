@@ -435,6 +435,16 @@ class ScrcpyClient:
             self.inject_touch(AMOTION_EVENT_ACTION_MOVE, x, y, pointer_id=pointer_id, pressure=1.0)
         self.inject_touch(AMOTION_EVENT_ACTION_UP, x2, y2, pointer_id=pointer_id, pressure=0.0)
 
+    def press_back(self) -> None:
+        """
+        Send the Android system BACK key (KEYCODE_BACK) through adb.
+
+        Used exclusively as a safe recovery primitive by S1-A (`back` tactical action) when an
+        unfamiliar nested panel/overlay is open. adb is used instead of a scrcpy control message
+        so it stays compatible across scrcpy-server versions.
+        """
+        self._run_adb_sync("shell", "input", "keyevent", "4", timeout=6.0)
+
     def stop(self) -> None:
         self._stop_event.set()
         self._started = False
