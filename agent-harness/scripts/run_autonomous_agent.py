@@ -96,7 +96,7 @@ async def run_live_autonomous(
     blob_store = BlobStore(run_dir / "blobs")
     session_store = SessionStore(run_dir / "memory.db")
     episodic_mem = EpisodicPlaybookMemory(session_store)
-    sash_mgr = SashMemoryManager(max_upper_milestones=5, max_lower_frames=2)
+    sash_mgr = SashMemoryManager(max_upper_milestones=3, max_lower_frames=2)
     topo_mem = SemanticTopologyMemory(profile=active_profile)
 
     with ScrcpyClient(serial=serial, max_size=1080, max_fps=30) as scrcpy:

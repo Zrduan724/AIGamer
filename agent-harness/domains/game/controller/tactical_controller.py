@@ -419,6 +419,13 @@ class TacticalController(SubLoopExecutor):
             self.memory.steps_since_structural_change = 0
             self.memory.consecutive_stalls = 0
             self.memory.consecutive_escalate_votes = 0
+            # Refresh the local phase anchor frame on structural scene changes so `start_screen`
+            # stays relevant to the current sub-screen instead of comparing against an old scene.
+            self.memory.start_frame_jpeg = encode_frame_jpeg(
+                frame.bgr,
+                resize_width=self.task.resize_width,
+                jpeg_quality=self.task.jpeg_quality,
+            )
             # Only "unexpected" when the jump follows our own panel/tap action, not our walking.
             if self.memory.last_action_kind in (
                 "tap",

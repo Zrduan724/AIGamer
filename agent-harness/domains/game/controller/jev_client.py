@@ -289,8 +289,6 @@ class JevDecisionClient:
             state["compass_screen"] = compass_key
         if tactical_state:
             state["tactical_memory"] = tactical_state
-        if hint:
-            state["hint"] = hint
         if reference_image is not None:
             ref_bytes, ref_fmt = reference_image
             ref_key = "target-reference"
@@ -311,7 +309,16 @@ class JevDecisionClient:
             else dict(DEFAULT_TACTICAL_ACTION_CRITERIA)
         )
 
-        hint_clause = f" Tactical hint: {hint}." if hint else ""
+        # Fade/drop opening-step coordinate hints once a sub-action succeeded or the screen
+        # structurally shifted, so stale step-1 coordinates never pull step 2+ back to old pixels.
+        subactions_done = int((tactical_state or {}).get("subactions_completed") or 0)
+        struct_changes = int((tactical_state or {}).get("structural_changes") or 0)
+        chained_next_step = subactions_done >= 1 or struct_changes >= 1
+        effective_hint = "" if (chained_next_step and "(0." in hint) else hint
+        if effective_hint:
+            state["hint"] = effective_hint
+
+        hint_clause = f" Tactical hint: {effective_hint}." if effective_hint else ""
         compare_clause = (
             " Compare `start_screen` (when this subtask began) against `screen` (now) — check "
             "whether target items disappeared, top HUD counters increased, or the character reached the goal."
@@ -325,15 +332,6 @@ class JevDecisionClient:
         )
         compass_ref = "`compass_screen`" if compass_image is not None else "`screen`"
 
-        # Multi-step chain grounding:
-        # Step 1 (or while initial target hasn't been interacted with yet) grounds `target_description`.
-        # Once >= 1 sub-action has succeeded OR the screen structurally shifted (e.g. tavern card -> green checkmark
-        # placement button, battle button -> combat victory, build button -> confirmation), `target_box` must
-        # locate whatever NEXT button/element on the CURRENT screen advances `objective`, instead of locking onto
-        # an already-disappeared initial element.
-        subactions_done = int((tactical_state or {}).get("subactions_completed") or 0)
-        struct_changes = int((tactical_state or {}).get("structural_changes") or 0)
-        chained_next_step = subactions_done >= 1 or struct_changes >= 1
         if chained_next_step:
             box_target_instr = (
                 f"the SINGLE next UI button, green checkmark/confirm button, highlighted element, or map object "

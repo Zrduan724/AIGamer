@@ -331,8 +331,9 @@ class JevTacticalPolicy:
         blocked_set = set(blocked_list)
         use_compass = "explore_direction" in allowed
 
-        # Clean live frame for target_box / goal_completed / target_visible (add subtle grid when S2 hints reference coords)
-        has_coord_hint = (
+        # Clean live frame for target_box / goal_completed / target_visible (add grid on step 1 if S2 hints use coords)
+        chained_step = memory.subactions_completed >= 1 or memory.structural_changes >= 1
+        has_coord_hint = (not chained_step) and (
             "(0." in task.hint
             or "(0." in task.target_description
             or "(0." in task.completion_criteria

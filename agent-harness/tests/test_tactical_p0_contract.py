@@ -593,3 +593,64 @@ def test_scroll_no_effect_disables_scrolling_after_two_attempts() -> None:
     asyncio.run(_run())
     disabled = ctrl.memory.active_disabled_actions()
     assert "scroll_down" in disabled and "scroll_up" in disabled
+
+
+def test_stale_coord_hint_dropped_and_start_screen_refreshed_on_scene_change() -> None:
+    # 1. Step 1 keeps coordinate hint; step 2 (after subaction or structural change) drops stale "(0.28, 0.90)" hint
+    client = JevDecisionClient(api_key="test-key")
+    captured: list[dict[str, Any]] = []
+    client._post_json_sync = lambda payload: captured.append(payload) or {  # type: ignore[method-assign]
+        "answers": {
+            "action": {"choice": "tap_target", "confidence": 0.85},
+            "goal_completed": {"noul": 0.05},
+            "target_visible": {"noul": 0.9},
+            "popup_blocking": {"noul": 0.05},
+            "target_is_risky": {"noul": 0.01},
+        }
+    }
+    client.decide_tactical_sync(
+        image_bytes=b"jpg",
+        objective="Build Tavern and confirm placement",
+        target_description="Tavern icon",
+        completion_criteria="Tavern placed",
+        hint="Tap (0.28, 0.90) then confirm.",
+        tactical_state={"subactions_completed": 0, "structural_changes": 0},
+    )
+    assert "hint" in captured[-1]["state"]
+
+    client.decide_tactical_sync(
+        image_bytes=b"jpg",
+        objective="Build Tavern and confirm placement",
+        target_description="Tavern icon",
+        completion_criteria="Tavern placed",
+        hint="Tap (0.28, 0.90) then confirm.",
+        tactical_state={"subactions_completed": 1, "structural_changes": 1},
+    )
+    assert "hint" not in captured[-1]["state"]
+
+    # 2. Controller refreshes start_frame_jpeg when a structural change happens
+    scrcpy = _TransitionScrcpy()
+    policy = _ScriptedPolicy([
+        TacticalDecision(kind="tap", tap_norm=(0.5, 0.5), confidence=0.9, reason="tap_1"),
+        TacticalDecision(kind="wait", confidence=0.7, reason="observe_new_scene"),
+        TacticalDecision(kind="done", confidence=0.95, goal_completed_prob=0.95, reason="done"),
+    ])
+    ctrl = TacticalController(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        policy=policy,
+        task=TacticalTaskSpec(objective="obj", target_description="tgt", completion_criteria="done"),
+    )
+
+    async def _run() -> Any:
+        from core.budget import Budget
+
+        # Capture step-1 start frame right after step 1
+        out1 = await ctrl.step(1, tracer=EventTracer(), parent_span_id="s", cancel=CancellationToken())
+        first_start_bytes = ctrl.memory.start_frame_jpeg
+        await ctrl.step(2, tracer=EventTracer(), parent_span_id="s", cancel=CancellationToken())
+        second_start_bytes = ctrl.memory.start_frame_jpeg
+        return out1, first_start_bytes, second_start_bytes
+
+    _, b1, b2 = asyncio.run(_run())
+    assert b1 is not None and b2 is not None
+    assert b1 != b2

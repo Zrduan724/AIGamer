@@ -84,7 +84,7 @@ class SashMemoryManager:
     def __init__(
         self,
         *,
-        max_upper_milestones: int = 5,
+        max_upper_milestones: int = 3,
         max_lower_frames: int = 2,
     ) -> None:
         self.max_upper_milestones = max_upper_milestones
