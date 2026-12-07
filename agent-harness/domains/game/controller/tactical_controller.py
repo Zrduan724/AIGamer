@@ -370,12 +370,16 @@ class TacticalController(SubLoopExecutor):
                     metadata=wp_meta,
                 )
             if wp_status == "escalated":
-                self.memory.obstacle_strikes += 1
+                # Keep initial S2 polyline separate from S1's 2-strike budget: S2 open-loop waypoints
+                # can clip a corner or suffer camera snapback without meaning S1 visual-servo failed.
                 if wp_meta.get("blocked_angle_deg") is not None:
                     self.memory.mark_blocked_angle(float(wp_meta["blocked_angle_deg"]))
-                self.memory.last_event_note = f"Initial polyline blocked ({wp_reason}); switching to visual servo."
+                self.memory.last_event_note = (
+                    f"Initial polyline hit obstacle ({wp_reason}); camera may have snapped back to avatar—use visual servo."
+                )
             elif net_leg_px >= 10.0 or wp_meta.get("already_at_target"):
                 self.memory.subactions_completed += 1
+                self.memory.obstacle_strikes = 0
                 if self.task.dwell_seconds > 0.0:
                     await asyncio.sleep(self.task.dwell_seconds)
             self._record_step(
@@ -530,8 +534,15 @@ class TacticalController(SubLoopExecutor):
             return SubLoopStepOutcome(status="continue", action="walk_interrupted_by_popup", reason=wp_reason, metadata=wp_meta)
 
         if wp_status == "escalated" or net_leg_px < 8.0:
-            self.memory.obstacle_strikes += 1
-            self.memory.no_progress_walk_legs += 1
+            # Only count a real strike when the leg failed to make meaningful progress (< 35px);
+            # a leg that already covered 50+ px before touching an edge still counts as forward progress.
+            if net_leg_px < 35.0:
+                self.memory.obstacle_strikes += 1
+                self.memory.no_progress_walk_legs += 1
+            else:
+                self.memory.obstacle_strikes = 0
+                self.memory.no_progress_walk_legs = 0
+                self.memory.subactions_completed += 1
             if wp_meta.get("blocked_angle_deg") is not None:
                 self.memory.mark_blocked_angle(float(wp_meta["blocked_angle_deg"]))
             if intended_dir:
@@ -764,8 +775,19 @@ class TacticalController(SubLoopExecutor):
             start_jpeg=self.memory.start_frame_jpeg,
             tactical_state=self.memory.to_policy_dict(),
         )
-        if cond.satisfied:
-            reason = f"wait_condition_satisfied(prob={cond.prob:.2f}, popups={self.memory.popups_dismissed})"
+        # If we already dismissed at least one post-battle/victory popup AND the screen structurally
+        # transitioned afterward, treat moderate condition confidence (>= 0.50) as done so multi-clause
+        # criteria like "rewards collected AND back to overworld" don't spin until timeout.
+        post_popup_relaxed = (
+            self.memory.popups_dismissed >= 1
+            and self.memory.structural_changes >= 1
+            and cond.prob >= 0.50
+        )
+        if cond.satisfied or post_popup_relaxed:
+            reason = (
+                f"wait_condition_satisfied(prob={cond.prob:.2f}, popups={self.memory.popups_dismissed}, "
+                f"relaxed={post_popup_relaxed})"
+            )
             self._record_step(
                 step_index,
                 kind="done",
@@ -787,6 +809,35 @@ class TacticalController(SubLoopExecutor):
         )
         if pop_outcome is not None:
             return pop_outcome
+
+        # Also check if a post-popup screen settled cleanly for >= 3 polls without any new popup:
+        # avoids waiting forever when `check_condition` hovers around 0.35-0.49 after returning to town.
+        if self.memory.popups_dismissed >= 1 and self.memory.steps_since_structural_change >= 3:
+            pop = await self.policy.check_popup(
+                frame_bgr,
+                popup_examples_hint=self.task.popup_examples_hint,
+                popup_close_hint=self.task.popup_close_hint,
+            )
+            if not pop.blocking and pop.blocking_prob < 0.45:
+                reason = (
+                    f"wait_settled_after_popup(popups={self.memory.popups_dismissed}, "
+                    f"cond_prob={cond.prob:.2f})"
+                )
+                self._record_step(
+                    step_index,
+                    kind="done",
+                    decide_ms=cond.decide_ms + pop.decide_ms,
+                    status="done",
+                    reason=reason,
+                    goal_completed_prob=cond.prob,
+                )
+                return SubLoopStepOutcome(
+                    status="done",
+                    action="done",
+                    reason=reason,
+                    timings_ms={"decide_ms": cond.decide_ms + pop.decide_ms},
+                    metadata={"frame_ref": frame_ref},
+                )
 
         await asyncio.sleep(max(0.8, self.task.settle_delay_s))
         self._record_step(

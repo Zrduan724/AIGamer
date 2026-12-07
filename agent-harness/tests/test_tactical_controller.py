@@ -396,6 +396,98 @@ def test_wait_and_collect_dismisses_victory_popup_and_completes() -> None:
     assert ctrl.memory.popups_dismissed == 1
 
 
+def test_wait_and_collect_completes_after_popup_plus_structural_change_even_at_mid_cond() -> None:
+    """Reproduces Run 17 Step 28: victory popup dismissed + returned to town, cond_prob=0.52 -> completes cleanly."""
+    scrcpy = _SimScrcpy(shift_per_read=(0, 0), dark_until_read=0)
+    # Force a structural frame change on step 2 after dismissing popup
+    orig_get = scrcpy.get_latest_frame
+    def changing_frame(*, copy: bool = True):
+        fr = orig_get(copy=copy)
+        if scrcpy._reads >= 3:
+            fr.bgr[:] = 200
+        return fr
+    scrcpy.get_latest_frame = changing_frame  # type: ignore[method-assign]
+
+    sensor = _ScriptedSensor(
+        conditions=[
+            ConditionCheckReading(False, 0.05, 40),
+            ConditionCheckReading(False, 0.52, 40),  # relaxed threshold >= 0.50 after popup+transition
+        ],
+        popups=[PopupCheckReading(True, 0.92, (0.50, 0.85), 0.90, 40)],
+    )
+    ctrl = TacticalController(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        policy=sensor,
+        task=TacticalTaskSpec(
+            objective="Wait battle and return to overworld",
+            target_description="victory",
+            completion_criteria="rewards collected and back in town",
+            skill="wait_and_collect",
+            settle_delay_s=0.01,
+        ),
+    )
+    res = asyncio.run(
+        run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=5,
+            timeout_seconds=10.0,
+        )
+    )
+    assert res.status == "success"
+    assert "relaxed=True" in ctrl.telemetry[-1].reason
+
+
+def test_delegate_task_allows_omitting_completion_criteria_when_checks_present() -> None:
+    from domains.game.tools.controller_tools import DelegateTaskArgs
+
+    args = DelegateTaskArgs(
+        objective="Wait battle",
+        target_description="victory",
+        completion_checks=["battle finished", "rewards collected"],
+        skill="wait_and_collect",
+    )
+    assert args.completion_criteria == ""
+
+
+def test_initial_polyline_failure_does_not_burn_obstacle_strike() -> None:
+    scrcpy = _SimScrcpy(shift_per_read=(0, 0))
+    sensor = _ScriptedSensor(
+        boxes=[BoxLocateReading(False, 0.1, None, None, 0.0, 0.0, 40)],
+        directions=[OpenDirectionReading("move_S", 0.85, {"move_S": 0.85}, 40)],
+    )
+    ctrl = TacticalController(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        policy=sensor,
+        task=TacticalTaskSpec(
+            objective="Walk after panned polyline",
+            target_description="nurse pad",
+            completion_criteria="upgraded",
+            skill="walk_to_target",
+            waypoints=[(0.50, 0.50)],
+            max_obstacle_strikes=2,
+            settle_delay_s=0.01,
+        ),
+        waypoint_tick_ms=10,
+        max_waypoint_ticks=14,
+    )
+    res = asyncio.run(
+        run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=3,
+            timeout_seconds=10.0,
+        )
+    )
+    # Step 1 initial polyline fails (0 strikes), step 2 hits wall (1 strike), step 3 hits wall (2 strikes -> escalate)
+    assert res.status == "escalated"
+    assert res.steps == 3
+
+
 # --------------------------------------------------------------------------- #
 # 5. First-class `tap_ui` waits out loading screen & updates SASH scene
 # --------------------------------------------------------------------------- #

@@ -36,6 +36,7 @@ Tools at your disposal:
 4. `delegate_task`: Delegate a multi-step closed-loop skill (`walk_to_target`, `clear_popups`, `scroll_and_tap`, `wait_and_collect`) to deterministic System One.
    - Prefer `completion_checks=[...]` with `completion_mode="all"` (or `"any"`).
    - For `walk_to_target`, if the destination is in sight on an unobstructed path, no waypoints are needed (System One locks onto `target_description` with visual servoing); ONLY pass `waypoints=[(x1, y1), ...]` when stepping through a doorway or around a wall/counter corner first.
+   - CAMERA SNAPBACK CHECK: If tapping a quest banner panned the camera to a distant target and the player avatar is NOT visible near the center of the current screen, touching the joystick will snap the camera back to the avatar! Never pass the panned center `(0.50, 0.50)` as a blind waypoint—either omit `waypoints` or wait/observe after moving into the main corridor.
    - For floor trigger pads (construction zones, recruitment circles, deposit pads), pass `dwell_seconds=2.0`.
    - Note: if `delegate_task` escalates with `click_to_move_suspected(visible_box=...)`, the map uses click-to-move rather than joystick — immediately call `tap_ui` on that coordinate!
 5. `atomic_swipe` / `atomic_wait`: Direct viewport drag between two normalized points, or explicit timed wait.

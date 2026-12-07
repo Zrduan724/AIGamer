@@ -104,10 +104,11 @@ class DelegateTaskArgs(BaseModel):
         description="Visual description of the primary target(s) to walk toward or tap."
     )
     completion_criteria: str = Field(
+        default="",
         description=(
             "Single-condition fallback used when `completion_checks` is empty. "
             "Clear visual condition proving the delegated subtask is finished."
-        )
+        ),
     )
     completion_checks: list[str] = Field(
         default_factory=list,
@@ -346,7 +347,8 @@ def build_delegate_task_tool(
         task_spec = TacticalTaskSpec(
             objective=args.objective,
             target_description=args.target_description,
-            completion_criteria=args.completion_criteria,
+            completion_criteria=args.completion_criteria
+            or ("; ".join(args.completion_checks) if args.completion_checks else args.objective),
             completion_checks=list(args.completion_checks),
             completion_mode=args.completion_mode,
             skill=args.skill,
@@ -377,7 +379,7 @@ def build_delegate_task_tool(
             parent_span_id=ctx.parent_span_id,
             cancel=ctx.cancel,
             max_steps=args.max_steps,
-            timeout_seconds=args.timeout_seconds,
+            timeout_seconds=max(180.0, float(args.timeout_seconds)),
             parent_budget=ctx.budget,
             attributes={
                 "controller": "tactical_controller",

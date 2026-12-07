@@ -67,10 +67,31 @@ scenes:
       - target: "construction_and_floor_pads"
         hint: "Unbuilt ward construction zones and trigger circles activate while standing STILL on the glowing floor pad. Always pass `dwell_seconds=2.0` (or `2.5`) and end the waypoint polyline directly ON the pad center so the avatar stops and deposits resources or triggers recruitment."
     pitfalls:
-      - "CRITICAL GUIDE-LINE RULE: Tapping the top main-quest banner (e.g., '招募幸存者 0/1', '解锁病房') inside `clinic_indoor` ONLY pans the camera briefly and draws a white dotted guide path on the floor — the character does NOT auto-walk along the dots! Never call `atomic_wait` expecting auto-walk; immediately follow the white dotted path using `delegate_task(mode='spatial', waypoints=[...])`."
+      - "CRITICAL GUIDE-LINE & CAMERA SNAPBACK RULE: Tapping the bottom-left main-quest banner (e.g., '招募幸存者 0/1', '解锁病房', '护士2升至2级') inside `clinic_indoor` PANS the camera away to the distant target pad (putting the target near (0.50, 0.50) while the player avatar is OFF-SCREEN!). The very moment you touch the virtual joystick, the camera INSTANTLY snaps back to the player avatar and the distant pad moves off-screen! Therefore: if the avatar is NOT visible near the center after tapping the quest banner, do NOT pass the panned pad's `(0.50, 0.50)` as a `walk_to_target` waypoint. Instead, use `delegate_task(skill='walk_to_target')` WITHOUT blind waypoints (or pass only a short corridor step in the inferred direction along the gray stone corridor) so System One visually follows the corridor back to the target."
       - "Approaching a treasure NPC or recruitment board pops up a dimmed '恭喜获得' overlay; System One (auto_dismiss_popups=true) claims and closes it inline before continuing."
       - "Entering the clinic often triggers an '离线收入' (Offline Income) popup with a yellow '领取' button; claim and close it first."
       - "Do NOT mistake floating patient-bed status icons (`+`, mortar, green medicine/arrow icons over beds) for floor collectibles; only collect visible floor coin stacks or glowing ground items."
+
+  exploration_map:
+    priority: 15
+    probe_question: "Is the screen showing the dark fog-of-war outdoor exploration map with glowing yellow crossed axes, glowing floor tiles, potions, or treasure chests?"
+    description: "Dark fog-of-war exploration map outside the town wall. Interactions (axes, glowing nodes, potions, treasure chests) are activated by TAPPING (`tap_ui`), NOT joystick walking."
+    transitions:
+      - to: "combat_battle"
+        via: "tap_ui"
+        hint: "Tap glowing crossed-axes or monster nodes directly using `tap_ui`."
+      - to: "town_overworld"
+        via: "tap_ui"
+        hint: "Dismiss exploration rewards or follow the main quest banner back to town."
+
+  combat_battle:
+    priority: 20
+    probe_question: "Is the screen showing a battle deployment screen ('快速上阵', '进攻') or active combat with HP bars, hero skill cards at the bottom, or a combat timer?"
+    description: "Turn/real-time squad combat deployment or active battle screen with hero portraits and skill icons at the bottom."
+    transitions:
+      - to: "town_overworld"
+        via: "wait_and_collect"
+        hint: "Tap '快速上阵' / '进攻' via `tap_ui`, tap hero skill cards if available, then use `delegate_task(skill='wait_and_collect')` to wait out combat and dismiss the victory screen."
 
   modal_popup:
     is_modal: true

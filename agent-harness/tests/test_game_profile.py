@@ -64,7 +64,7 @@ def test_generic_profile_has_no_game_specific_knowledge() -> None:
 def test_profile_scene_probe_questions_are_dynamic() -> None:
     p = load_game_profile("last_asylum")
     qs = p.scene_probe_questions()
-    assert set(qs.keys()) == {"town_overworld", "clinic_indoor", "modal_popup"}
+    assert set(qs.keys()) == {"town_overworld", "clinic_indoor", "modal_popup", "exploration_map", "combat_battle"}
     # No game string should be hardcoded in Python; questions come from YAML
     assert "red-roofed clinic" in qs["town_overworld"]
 
