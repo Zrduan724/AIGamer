@@ -76,6 +76,9 @@ def test_profile_classify_scene_prioritizes_modal() -> None:
     assert p.classify_scene({"town_overworld": 0.12, "clinic_indoor": 0.91}) == "clinic_indoor"
     assert p.classify_scene({"town_overworld": 0.98, "clinic_indoor": 0.08}) == "town_overworld"
     assert p.classify_scene({"town_overworld": 0.20, "clinic_indoor": 0.22}) == "unknown"
+    # Clinic south gate overlooking trees: even if exploration_map scores slightly higher,
+    # clinic_indoor priority (18 > 12) prevents misclassifying the clinic as exploration_map.
+    assert p.classify_scene({"clinic_indoor": 0.58, "exploration_map": 0.64}) == "clinic_indoor"
 
     g = load_game_profile("generic")
     assert g.classify_scene({"gameplay": 0.88, "modal_popup": 0.10}) == "gameplay"

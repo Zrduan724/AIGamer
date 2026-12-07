@@ -162,7 +162,7 @@ class GameProfile(BaseModel):
             return modal_hits[0][2]
 
         non_modal_hits = [
-            (probs.get(name, 0.0), sc.priority, name)
+            (sc.priority, probs.get(name, 0.0), name)
             for name, sc in self.scenes.items()
             if not sc.is_modal and probs.get(name, 0.0) >= 0.55
         ]

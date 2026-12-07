@@ -418,7 +418,21 @@ class TacticalController(SubLoopExecutor):
             self._record_step(step_index, kind="escalate", decide_ms=loc.decide_ms, status="escalate", reason=reason)
             return SubLoopStepOutcome(status="escalate", action="escalate", reason=reason)
 
-        box_valid = loc.center_norm is not None and loc.confidence >= self.task.min_box_confidence
+        # World-space HUD guard for walk_to_target:
+        # HUD strips (top resource bar y < 0.14, bottom buttons/quest banner y > 0.80,
+        # far-left/right icon rails x < 0.08 or x > 0.86) are UI overlays, NEVER walkable
+        # world-floor targets. Filtering them prevents walking into fences or falsely
+        # triggering `click_to_move_suspected` on a glowing quest-banner tutorial ring.
+        in_playfield = (
+            loc.center_norm is not None
+            and 0.08 <= loc.center_norm[0] <= 0.86
+            and 0.14 <= loc.center_norm[1] <= 0.80
+        )
+        box_valid = (
+            loc.center_norm is not None
+            and loc.confidence >= self.task.min_box_confidence
+            and in_playfield
+        )
 
         # 1d. Dual Arrival Gate:
         #     Physical gate (real displacement or target right under avatar) + Visual gate (check_condition)

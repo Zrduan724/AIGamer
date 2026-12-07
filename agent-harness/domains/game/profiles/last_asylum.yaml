@@ -34,26 +34,29 @@ extra_system_instructions: |
 
 scenes:
   town_overworld:
-    priority: 10
-    probe_question: "Is the screen showing the outdoor isometric town overworld map with multiple wooden buildings, trees, and the central red-roofed clinic/church?"
-    description: "Outdoor isometric town map with wooden buildings, pine trees, central red-roofed clinic/church ('教堂'), bottom-left '英雄', bottom-right '世界' or '星级'."
+    priority: 15
+    probe_question: "Is the screen showing the outdoor isometric town overworld map (central red-roofed clinic/church '教堂', town buildings like 农场/伐木场/城墙, bottom-left hammer build icon, and NO bottom-right '回城' button and NO glowing yellow crossed-axes fog exploration nodes)?"
+    description: "Outdoor isometric town map with wooden buildings, pine trees, central red-roofed clinic/church ('教堂'), bottom-left '英雄' + hammer build icon, bottom-right '世界' or '星级' (NO '回城')."
     transitions:
       - to: "clinic_indoor"
-        via: "gui"
+        via: "tap_ui"
         hint: "Tap the white speech-bubble icon (house with medical cross) on the central red-roofed building ('教堂'), OR open the left edge shortcut arrow -> scroll down to '挂机奖励 / 诊所挂机奖励' -> tap its blue right-arrow button."
     pitfalls:
-      - "Story dialogue portraits ('瘟疫医生', '希莉亚') at the bottom with '点击继续' block taps; dismiss them via delegate_task(mode='ui')."
+      - "Quest banner split at bottom-left (`y ~ 0.87`): tapping the left parchment scroll icon (`x ~ 0.08-0.14`) opens the full quest list modal ('主线任务'), whereas tapping the right text banner / golden ring (`x ~ 0.22-0.30`) directly focuses/guides to the quest target."
+      - "Story dialogue portraits ('瘟疫医生', '希莉亚') at the bottom with '点击继续' block taps; dismiss them via delegate_task(skill='clear_popups')."
       - "Hot-update notices ('游戏有版本更新，点击确认更新') or maintenance alerts require tapping '确定' and waiting for reload."
 
   clinic_indoor:
-    priority: 10
-    probe_question: "Is the player character inside the indoor clinic with gray stone floor tiles, patient beds, wooden counter desk, or floor copper coins?"
-    description: "Indoor top-down clinic with gray stone floor tiles, patient beds on the left/upper rooms, wooden reception desk with green leaf slots, stacks of brown copper coins on the floor, and bottom-right '回城' button."
+    priority: 18
+    probe_question: "Is the bottom-right house button labeled '回城' visible OR is the screen showing the clinic indoor area (gray stone corridor tiles, blue-cross clinic gate arch, patient beds, reception counter, or stacks of copper coins)?"
+    description: "Indoor top-down clinic (including its southern blue-cross gate arch and surrounding yard) with gray stone floor tiles, patient beds, wooden reception desk, stacks of copper coins, and ALWAYS a bottom-right house button labeled '回城'."
     transitions:
       - to: "town_overworld"
-        via: "gui"
+        via: "tap_ui"
         hint: "Tap the bottom-right house icon labeled '回城' to return to the outdoor town map."
     spatial_hints:
+      - target: "quest_banner_split"
+        hint: "Bottom-left quest banner (`y ~ 0.87`) has two clickable zones: tapping the parchment scroll icon on the left (`x ~ 0.08-0.14`) opens the quest list modal ('主线任务'); tapping the quest text / golden ring (`x ~ 0.22-0.30`) pans the camera inside the clinic to preview the target pad."
       - target: "floor_and_doorway_geometry"
         hint: "CRITICAL FLOOR RULE: Gray stone tiles = the open main north-south corridor connecting top hall to bottom hall. Brown wooden planks = walled rooms (left-side wards have doorways on their RIGHT/EAST wall; the right-side pharmacy counter room has its exit doorway at its LOWER-LEFT). Route through doorways onto the gray stone corridor using waypoints or tactical navigation."
       - target: "copper_coins"
@@ -73,9 +76,9 @@ scenes:
       - "Do NOT mistake floating patient-bed status icons (`+`, mortar, green medicine/arrow icons over beds) for floor collectibles; only collect visible floor coin stacks or glowing ground items."
 
   exploration_map:
-    priority: 15
-    probe_question: "Is the screen showing the dark fog-of-war outdoor exploration map with glowing yellow crossed axes, glowing floor tiles, potions, or treasure chests?"
-    description: "Dark fog-of-war exploration map outside the town wall. Interactions (axes, glowing nodes, potions, treasure chests) are activated by TAPPING (`tap_ui`), NOT joystick walking."
+    priority: 12
+    probe_question: "Is the screen showing the outdoor dark fog-of-war exploration map WITH glowing yellow crossed-axes / glowing tile / treasure exploration nodes AND WITHOUT the bottom-right '回城' button and WITHOUT indoor clinic walls/beds?"
+    description: "Dark fog-of-war exploration map outside the town wall (NO '回城' button at bottom-right). Interactions (axes, glowing nodes, potions, treasure chests) are activated by TAPPING (`tap_ui`), NOT joystick walking."
     transitions:
       - to: "combat_battle"
         via: "tap_ui"

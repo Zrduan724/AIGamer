@@ -227,6 +227,53 @@ def test_walk_skill_does_not_exit_early_when_offscreen_target_never_seen_near() 
     assert "dual_gate_arrived" in res.reason
 
 
+def test_walk_skill_ignores_hud_perimeter_boxes_like_bottom_quest_banner() -> None:
+    """
+    Regression guard for Run 21:
+    When Jev boxes a HUD element on the bottom bar (e.g. quest banner ring at (0.08, 0.87)),
+    `walk_to_target` must ignore it as non-walkable UI instead of steering into the south fence
+    or falsely triggering `click_to_move_suspected` on a HUD icon.
+    """
+    scrcpy = _SimScrcpy(shift_per_read=(0, 0))  # zero motion on HUD-bound leg -> must escalate as obstacle, NOT click_to_move_suspected(0.08, 0.87)
+    sensor = _ScriptedSensor(
+        boxes=[
+            BoxLocateReading(True, 0.90, (0.03, 0.83, 0.14, 0.91), (0.08, 0.87), 0.85, 0.01, 40),
+        ],
+        directions=[
+            OpenDirectionReading("move_N", 0.85, {"move_N": 0.85}, 40),
+            OpenDirectionReading("move_E", 0.80, {"move_E": 0.80}, 40),
+        ],
+    )
+    ctrl = TacticalController(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        policy=sensor,
+        task=TacticalTaskSpec(
+            objective="Walk north into clinic",
+            target_description="herb pad",
+            completion_criteria="pad reached",
+            skill="walk_to_target",
+            max_obstacle_strikes=2,
+            settle_delay_s=0.01,
+        ),
+        waypoint_tick_ms=10,
+        max_waypoint_ticks=14,
+    )
+    res = asyncio.run(
+        run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=5,
+            timeout_seconds=10.0,
+        )
+    )
+    assert res.status == "escalated"
+    assert "click_to_move_suspected" not in res.reason
+    assert "two_strike_obstacle_limit" in res.reason
+    assert sensor.dir_calls >= 1
+
+
 def test_walk_skill_enforces_two_strike_obstacle_limit() -> None:
     scrcpy = _SimScrcpy(shift_per_read=(0, 0))  # frozen -> always blocked
     sensor = _ScriptedSensor(
