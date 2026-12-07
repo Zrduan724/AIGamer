@@ -158,9 +158,11 @@ class Budget:
         )
 
     def summary(self) -> dict[str, float | int]:
+        # Anthropic/compatible gateways report uncached `input_tokens` separately from `cached_input_tokens`
+        total_prompt_tokens = self.usage.input_tokens + self.usage.cached_input_tokens
         cache_hit_ratio = (
-            self.usage.cached_input_tokens / self.usage.input_tokens
-            if self.usage.input_tokens > 0
+            self.usage.cached_input_tokens / total_prompt_tokens
+            if total_prompt_tokens > 0
             else 0.0
         )
         return {

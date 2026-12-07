@@ -125,6 +125,8 @@ class LocalTaskMemory:
     steps_since_structural_change: int = 0
     last_screen_mad: float = 0.0
     last_target_dist_px: float | None = None
+    min_target_dist_px: float | None = None
+    ever_saw_target_near: bool = False
     no_progress_walk_legs: int = 0
 
     def active_blocked_directions(self) -> list[str]:

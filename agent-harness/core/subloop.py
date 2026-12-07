@@ -160,13 +160,18 @@ async def run_subloop(
                     )
                     dur = int((time.monotonic() - t0) * 1000)
                     if passed:
+                        effective_reason = (
+                            outcome.reason
+                            if (detail == "No custom verifier configured" and outcome.reason)
+                            else (detail or outcome.reason or "verified")
+                        )
                         span.attributes.update({"status": "success", "steps": step_idx})
                         return SubLoopResult(
                             status="success",
                             steps=step_idx,
                             duration_ms=dur,
-                            reason=detail or "verified",
-                            summary=executor.build_summary("success", step_idx, detail, outcomes),
+                            reason=effective_reason,
+                            summary=executor.build_summary("success", step_idx, effective_reason, outcomes),
                             final_screenshot_ref=last_screenshot,
                             verification_tier=tier,
                             verification_passed=True,

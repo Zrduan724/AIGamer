@@ -296,6 +296,29 @@ def test_sash_layout_puts_working_tail_at_end_and_slices_sawtooth_segment(tmp_pa
     assert len(payload["system"]) == 1
     assert payload["system"][0]["text"] == "STATIC_SYSTEM_PROMPT"
 
+    # Verify milestone semantic backfill: once S2 observes the milestone and emits text,
+    # the next projection embeds S2's semantic summary right on the milestone!
+    assert any("S2 Observed:" in m.text for m in projected if m.metadata.get("sash") == "upper") is False
+    sess.append_model_response(
+        ModelResponse(
+            model_name="deepseek-v4-flash",
+            text="我看到诊所上方走廊尽头左侧有药膳厅建造地垫。",
+            tool_calls=[ToolCallRequest(id="c3", name="observe_screen", arguments={})],
+        )
+    )
+    projected2 = ctx_engine.build(sess)
+    upper_texts = "\n".join(m.text for m in projected2 if m.metadata.get("sash") == "upper")
+    assert "S2 Observed: 我看到诊所上方走廊尽头左侧有药膳厅建造地垫。" in upper_texts
+
+
+def test_budget_summary_cache_hit_ratio_uses_total_prompt_tokens() -> None:
+    from core.budget import TokenUsage
+
+    b = Budget()
+    b.record(TokenUsage(input_tokens=5000, cached_input_tokens=15000, output_tokens=200))
+    s = b.summary()
+    assert s["cache_hit_ratio"] == 0.75
+
 
 def test_transient_window_sampler_captures_brief_camera_pan() -> None:
     from domains.game.tools.controller_tools import TransientWindowSampler

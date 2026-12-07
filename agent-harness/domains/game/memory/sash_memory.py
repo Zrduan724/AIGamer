@@ -65,8 +65,10 @@ class VisualMilestone(BaseModel):
         "plan_update",
     ]
     summary: str
+    s2_observation: str = ""
     screenshot_ref: str
     sig: list[int] = Field(default_factory=list)
+    created_event_idx: int = 0
     created_ms: int = Field(default_factory=lambda: int(time.time() * 1000))
 
 
@@ -203,6 +205,7 @@ class SashMemoryManager:
             summary=summary,
             screenshot_ref=screenshot_ref,
             sig=sig,
+            created_event_idx=current_event_count,
         )
 
         # Deduplicate consecutive visually-identical escalation/stage milestones in place
@@ -400,6 +403,19 @@ class SashContextTransform:
                 head_user = [body[0]] if (body and body[0].role == "user") else []
                 body = head_user + [e.message.model_copy(deep=True) for e in seg_events]
 
+        # 2b. Backfill semantic S2 observation onto any milestone whose screenshot S2 has since read
+        #     and summarized in a subsequent assistant turn (runs once per milestone, then freezes).
+        if ws.milestones and session.events:
+            for ms in ws.milestones:
+                if ms.s2_observation:
+                    continue
+                for ev in session.events:
+                    if ev.index > ms.created_event_idx and ev.kind == "assistant":
+                        obs = " ".join((ev.message.text or "").split())
+                        if obs:
+                            ms.s2_observation = obs[:180]
+                        break
+
         # 3. Upper Sash visual milestones (stable within a stage -> placed right after static prefix)
         upper_messages: list[Message] = []
         if ws.milestones:
@@ -410,9 +426,11 @@ class SashContextTransform:
                 )
             ]
             for ms in ws.milestones:
+                obs_clause = f" | S2 Observed: {ms.s2_observation}" if ms.s2_observation else ""
                 parts.append(
                     ContentPart.from_text(
-                        f"- Milestone #{ms.milestone_id} [{ms.trigger} | scene={ms.scene} | stage={ms.stage}]: {ms.summary}"
+                        f"- Milestone #{ms.milestone_id} [{ms.trigger} | scene={ms.scene} | stage={ms.stage}]: "
+                        f"{ms.summary}{obs_clause}"
                     )
                 )
                 parts.append(

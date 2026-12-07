@@ -682,8 +682,9 @@ def build_atomic_fallback_tools(
                 avatar_center_norm=active_profile.joystick.avatar_center_norm,
             )
             peak_note = (
-                f" | Captured transient mid-action view at +{peak_rel_s:.2f}s "
-                f"(MAD={peak_mad:.1f} vs settled frame — e.g. temporary camera pan or toast)."
+                f" | Captured TRANSIENT mid-action view at +{peak_rel_s:.2f}s "
+                f"(MAD={peak_mad:.1f} vs settled frame — this flash occurred BEFORE snapping back; "
+                f"note the exact direction/landmarks shown in it before acting)."
             )
 
         ref, jpg = _capture_snapshot_to_blob(

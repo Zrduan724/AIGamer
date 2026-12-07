@@ -432,12 +432,30 @@ class TacticalController(SubLoopExecutor):
             )
 
         net_total_px = math.hypot(self.memory.cumulative_dx_px, self.memory.cumulative_dy_px)
+        near_threshold_px = 42.0 * (w / 496.0)
+        if box_dist_px is not None:
+            self.memory.last_target_dist_px = box_dist_px
+            if self.memory.min_target_dist_px is None or box_dist_px < self.memory.min_target_dist_px:
+                self.memory.min_target_dist_px = box_dist_px
+            # Mark that the player actually got close to a visible target (e.g. about to pick up coins)
+            if box_dist_px <= 110.0 * (w / 496.0):
+                self.memory.ever_saw_target_near = True
+
+        # Only treat `not loc.visible` as "target disappeared because we picked it up / consumed it"
+        # when we actually approached close to it earlier (`ever_saw_target_near`). Never exit early
+        # on an off-screen search target that has not yet entered view!
+        picked_up_and_gone = (
+            self.memory.ever_saw_target_near
+            and self.memory.subactions_completed >= 1
+            and not loc.visible
+            and net_total_px >= 15.0
+        )
         physical_ready = (
-            (box_dist_px is not None and box_dist_px <= 42.0 * (w / 496.0))
-            or (self.memory.subactions_completed >= 1 and not loc.visible and net_total_px >= 15.0)
+            (box_dist_px is not None and box_dist_px <= near_threshold_px)
+            or picked_up_and_gone
         )
         if physical_ready:
-            if box_dist_px is not None and box_dist_px <= 42.0 * (w / 496.0) and self.task.dwell_seconds > 0.0:
+            if box_dist_px is not None and box_dist_px <= near_threshold_px and self.task.dwell_seconds > 0.0:
                 await asyncio.sleep(self.task.dwell_seconds)
             cond = await self.policy.check_condition(
                 frame_bgr,
@@ -445,10 +463,10 @@ class TacticalController(SubLoopExecutor):
                 start_jpeg=self.memory.start_frame_jpeg,
                 tactical_state=self.memory.to_policy_dict(),
             )
-            if cond.satisfied or (self.memory.subactions_completed >= 1 and not loc.visible and net_total_px >= 25.0):
+            if cond.satisfied or (picked_up_and_gone and net_total_px >= 25.0):
                 reason = (
                     f"dual_gate_arrived(dist_px={box_dist_px if box_dist_px is not None else -1:.1f}, "
-                    f"net_px={net_total_px:.1f}, cond_prob={cond.prob:.2f})"
+                    f"net_px={net_total_px:.1f}, cond_prob={cond.prob:.2f}, near_pickup={picked_up_and_gone})"
                 )
                 self._record_step(
                     step_index,

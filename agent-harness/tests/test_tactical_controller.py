@@ -170,11 +170,61 @@ def test_walk_skill_visual_servos_handles_inline_popup_and_dual_gate_arrives() -
             timeout_seconds=10.0,
         )
     )
+    # Step 1: target is far (0.68, 0.50); Step 2: arrives close (0.51, 0.50) -> ever_saw_target_near becomes True
     assert res.status == "success"
     assert ctrl.memory.popups_dismissed == 1
     assert ctrl.memory.subactions_completed >= 1
     assert len(scrcpy.taps) == 1
     assert sensor.cond_calls >= 1
+
+
+def test_walk_skill_does_not_exit_early_when_offscreen_target_never_seen_near() -> None:
+    """
+    Regression guard for Run 20 early-exit bug:
+    When searching for an off-screen target (cond_prob=0.10, never seen near avatar),
+    walking 1 step and still having `not loc.visible` must NOT falsely trigger `done`.
+    """
+    scrcpy = _SimScrcpy(shift_per_read=(-25, 0))
+    sensor = _ScriptedSensor(
+        boxes=[
+            BoxLocateReading(False, 0.08, None, None, 0.0, 0.0, 40),
+            BoxLocateReading(False, 0.08, None, None, 0.0, 0.0, 40),
+            # Found on step 3 right near avatar!
+            BoxLocateReading(True, 0.95, (0.48, 0.48, 0.54, 0.52), (0.51, 0.50), 0.90, 0.01, 40),
+        ],
+        directions=[
+            OpenDirectionReading("move_N", 0.85, {"move_N": 0.85}, 40),
+            OpenDirectionReading("move_N", 0.85, {"move_N": 0.85}, 40),
+        ],
+        conditions=[ConditionCheckReading(True, 0.92, 40)],
+    )
+    ctrl = TacticalController(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        policy=sensor,
+        task=TacticalTaskSpec(
+            objective="Walk north to offscreen herb hall",
+            target_description="herb hall pad",
+            completion_criteria="pad reached",
+            skill="walk_to_target",
+            settle_delay_s=0.01,
+        ),
+        waypoint_tick_ms=10,
+        max_waypoint_ticks=12,
+    )
+    res = asyncio.run(
+        run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=6,
+            timeout_seconds=10.0,
+        )
+    )
+    assert res.status == "success"
+    # Must have kept exploring through steps 1 & 2 instead of exiting falsely after step 1
+    assert res.steps == 3
+    assert "dual_gate_arrived" in res.reason
 
 
 def test_walk_skill_enforces_two_strike_obstacle_limit() -> None:
