@@ -83,6 +83,7 @@ class JevTacticalOutput(BaseModel):
     target_is_risky_prob: float = 0.0
     target_box: JevBox | None = None
     popup_close_box: JevBox | None = None
+    guide_highlight_box: JevBox | None = None
     decide_ms: int = 0
     model: str = ""
     usage: dict[str, Any] = Field(default_factory=dict)
@@ -318,11 +319,37 @@ class JevDecisionClient:
             else ""
         )
         memory_clause = (
-            " Also consider `tactical_memory` (completed sub-actions, net displacement, recent actions, blocked directions, and last_note)."
+            " Also consider `tactical_memory` (completed sub-actions, net displacement, recent actions, blocked directions, disabled_actions, and last_note)."
             if tactical_state
             else ""
         )
         compass_ref = "`compass_screen`" if compass_image is not None else "`screen`"
+
+        # Multi-step chain grounding:
+        # Step 1 (or while initial target hasn't been interacted with yet) grounds `target_description`.
+        # Once >= 1 sub-action has succeeded OR the screen structurally shifted (e.g. tavern card -> green checkmark
+        # placement button, battle button -> combat victory, build button -> confirmation), `target_box` must
+        # locate whatever NEXT button/element on the CURRENT screen advances `objective`, instead of locking onto
+        # an already-disappeared initial element.
+        subactions_done = int((tactical_state or {}).get("subactions_completed") or 0)
+        struct_changes = int((tactical_state or {}).get("structural_changes") or 0)
+        chained_next_step = subactions_done >= 1 or struct_changes >= 1
+        if chained_next_step:
+            box_target_instr = (
+                f"the SINGLE next UI button, green checkmark/confirm button, highlighted element, or map object "
+                f"currently visible in `screen` needed RIGHT NOW to advance `{objective}` "
+                f"(initial reference was `{target_description}`, which may already have transitioned).{hint_clause}"
+            )
+            visible_instr = (
+                f"Is the next actionable target needed to advance `{objective}` (or `{target_description}`) "
+                f"clearly visible in `screen`?{hint_clause}"
+            )
+        else:
+            box_target_instr = (
+                f"{target_description} in `screen` (or if obscured/locked, any glowing tutorial-highlighted "
+                f"button advancing `{objective}`).{hint_clause}"
+            )
+            visible_instr = f"Is {target_description} clearly visible in `screen`?{hint_clause}"
 
         questions: dict[str, Any] = {
             "action": {
@@ -343,7 +370,7 @@ class JevDecisionClient:
             },
             "target_visible": {
                 "type": "noul",
-                "instructions": f"Is {target_description} clearly visible in `screen`?{hint_clause}",
+                "instructions": visible_instr,
             },
             "popup_blocking": {
                 "type": "noul",
@@ -355,18 +382,25 @@ class JevDecisionClient:
             "target_is_risky": {
                 "type": "noul",
                 "instructions": (
-                    f"Does {target_description} in `screen` lead to real-money purchase, recharge, gacha/card-pull, "
-                    "premium-currency spending, or an irreversible resource-consuming action? "
+                    f"Does the next action toward `{objective}` in `screen` lead to real-money purchase, recharge, "
+                    "gacha/card-pull, premium-currency spending, or an irreversible resource-consuming action? "
                     "Answer yes only if tapping it would spend money or rare currency."
                 ),
             },
             "target_box": {
                 "type": "box",
-                "instructions": f"{target_description} in `screen`.{hint_clause}",
+                "instructions": box_target_instr,
             },
             "popup_close_box": {
                 "type": "box",
                 "instructions": f"{popup_close_hint} on any active popup in `screen`",
+            },
+            "guide_highlight_box": {
+                "type": "box",
+                "instructions": (
+                    "any bright tutorial pointing hand finger, glowing yellow/golden ring, or highlighted green "
+                    "checkmark button currently emphasized for the player to tap in `screen`"
+                ),
             },
         }
 
@@ -429,6 +463,7 @@ class JevDecisionClient:
             target_is_risky_prob=0.0 if allow_risky_targets else float(risk_ans.get("noul", 0.0)),
             target_box=self._parse_box(answers.get("target_box")),
             popup_close_box=self._parse_box(answers.get("popup_close_box")),
+            guide_highlight_box=self._parse_box(answers.get("guide_highlight_box")),
             decide_ms=decide_ms,
             model=str(raw.get("model", self.model)),
             usage=dict(raw.get("usage") or {}),

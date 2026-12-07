@@ -605,10 +605,24 @@ class TacticalController(SubLoopExecutor):
                 self.memory.last_step_moved = False
                 self.memory.consecutive_stalls += 1
                 self.memory.record_action(f"walk_blocked({blk_label}, net={net_leg_px:.0f}px)")
-                self.memory.last_event_note = (
-                    f"Direction {blk_label} is blocked by an obstacle (net={net_leg_px:.0f}px); "
-                    f"choose a different open direction or doorway."
-                )
+                # If walking keeps yielding near-zero optical-flow displacement (e.g. dark low-texture
+                # exploration grids where clicking a node works instead of joystick), advise switching to tap.
+                if (
+                    self.memory.consecutive_stalls >= 4
+                    and len(self.memory.active_blocked_directions()) >= 3
+                    and "tap_target" in self.task.allowed_actions()
+                ):
+                    self.memory.disable_action("walk_to_target", ttl_steps=4)
+                    self.memory.disable_action("explore_direction", ttl_steps=4)
+                    self.memory.last_event_note = (
+                        "Joystick movement produced almost zero displacement across multiple directions "
+                        "(low-texture map or click-to-move mode); tap target_box or guide_highlight directly."
+                    )
+                else:
+                    self.memory.last_event_note = (
+                        f"Direction {blk_label} is blocked by an obstacle (net={net_leg_px:.0f}px); "
+                        f"choose a different open direction or doorway."
+                    )
                 if self.memory.consecutive_stalls >= self.task.max_consecutive_stalls:
                     reason = (
                         f"tactical_stalled_after_{self.memory.consecutive_stalls}_blocks"
@@ -714,10 +728,17 @@ class TacticalController(SubLoopExecutor):
                 self.memory.consecutive_stalls += 1
             else:
                 self.memory.consecutive_stalls = 0
+            disabled_tap = self.memory.record_action_outcome(
+                "tap", had_effect=not tap_no_effect, limit=self.task.same_action_no_effect_limit
+            )
             self.memory.last_event_note = (
                 f"Tapped ({tx},{ty}); check if completion criteria are satisfied."
                 if not tap_no_effect
-                else f"Tap at ({tx},{ty}) had no visual effect; try another element or escalate."
+                else (
+                    f"Tap at ({tx},{ty}) had no visual effect repeatedly; tap tutorial highlight or escalate."
+                    if disabled_tap
+                    else f"Tap at ({tx},{ty}) had no visual effect; try another element or tutorial highlight."
+                )
             )
             if self.memory.consecutive_stalls >= min(self.task.max_tap_no_effect, self.task.max_consecutive_stalls):
                 # Only escalate on repeated taps if `max_tap_no_effect` is genuinely exceeded
@@ -743,15 +764,38 @@ class TacticalController(SubLoopExecutor):
                 ),
             )
 
-        # 7. Scroll list up/down
+        # 7. Scroll list up/down (with fast per-action circuit breaker when screen isn't scrollable)
         if dec.kind in ("scroll_down", "scroll_up"):
             detail = await self._scroll(dec.kind)
             self.memory.record_action(detail)
-            if frame_unchanged:
+            await asyncio.sleep(self.task.settle_delay_s)
+            post_frame = self.scrcpy_client.get_latest_frame(copy=True)
+            scroll_no_effect = (
+                post_frame is not None and self._frame_mad(frame.bgr, post_frame.bgr) < 4.5
+            )
+            if scroll_no_effect or frame_unchanged:
                 self.memory.consecutive_stalls += 1
             else:
                 self.memory.consecutive_stalls = 0
-            await asyncio.sleep(self.task.settle_delay_s)
+            disabled_scroll = self.memory.record_action_outcome(
+                dec.kind, had_effect=not scroll_no_effect, limit=self.task.same_action_no_effect_limit
+            )
+            if disabled_scroll:
+                # Disable BOTH scroll directions when the current screen clearly has no scrollable list
+                self.memory.disable_action("scroll_down", ttl_steps=8)
+                self.memory.disable_action("scroll_up", ttl_steps=8)
+                self.memory.last_event_note = (
+                    "Scrolling produced no visual change (screen is not a scrollable list); "
+                    "try tapping a visible button, dragging, or escalate."
+                )
+                self._record(step_index, dec, "continue", f"{dec.kind}_disabled_no_effect", detail)
+                return SubLoopStepOutcome(
+                    status="continue",
+                    action=detail,
+                    reason=f"{dec.kind}_disabled_no_effect",
+                    timings_ms={"decide_ms": dec.decide_ms},
+                    metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref, extra={"no_effect": True}),
+                )
             if self.memory.consecutive_stalls >= self.task.max_consecutive_stalls:
                 reason = f"scroll_stalled_after_{self.memory.consecutive_stalls}_attempts"
                 self._record(step_index, dec, "escalate", reason, detail)
@@ -785,6 +829,9 @@ class TacticalController(SubLoopExecutor):
             else:
                 self.memory.consecutive_stalls = 0
                 self.memory.last_event_note = f"Dragged viewport ({detail}); inspect updated screen."
+            self.memory.record_action_outcome(
+                "drag", had_effect=not no_effect, limit=self.task.same_action_no_effect_limit
+            )
             if self.memory.consecutive_stalls >= self.task.max_consecutive_stalls:
                 reason = f"drag_stalled_after_{self.memory.consecutive_stalls}_attempts"
                 self._record(step_index, dec, "escalate", reason, detail)
@@ -805,7 +852,7 @@ class TacticalController(SubLoopExecutor):
             )
 
         # 7b. Safe recovery primitives: close the active panel or send system BACK.
-        #     Bounded by `max_recovery_actions` so S1-A cannot spam back out of the game.
+        #     Includes foreground-package guard so BACK can never exit the target game to launcher/camera.
         if dec.kind in ("close_panel", "back"):
             if self.memory.recovery_actions >= self.task.max_recovery_actions:
                 reason = f"recovery_action_cap_reached({self.memory.recovery_actions})"
@@ -819,8 +866,33 @@ class TacticalController(SubLoopExecutor):
                 )
 
             if dec.kind == "back":
+                if self.memory.back_actions >= self.task.max_back_actions:
+                    reason = f"back_action_cap_reached({self.memory.back_actions})"
+                    self._record(step_index, dec, "escalate", reason)
+                    return SubLoopStepOutcome(
+                        status="escalate",
+                        action="escalate",
+                        reason=reason,
+                        timings_ms={"decide_ms": dec.decide_ms},
+                        metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref),
+                    )
+                self.memory.back_actions += 1
                 await asyncio.to_thread(self.scrcpy_client.press_back)
                 detail = "back_key"
+                # Foreground package guard: if BACK backed out of the game, escalate immediately to S2
+                if self.task.app_package_name and hasattr(self.scrcpy_client, "get_foreground_package"):
+                    await asyncio.sleep(0.35)
+                    fg_pkg = await asyncio.to_thread(self.scrcpy_client.get_foreground_package)
+                    if fg_pkg and fg_pkg != self.task.app_package_name:
+                        reason = f"left_target_app_after_back(fg={fg_pkg})"
+                        self._record(step_index, dec, "escalate", reason, detail)
+                        return SubLoopStepOutcome(
+                            status="escalate",
+                            action="escalate",
+                            reason=reason,
+                            timings_ms={"decide_ms": dec.decide_ms},
+                            metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref, extra={"fg": fg_pkg}),
+                        )
             else:
                 tx, ty = self._norm_to_px(*(dec.tap_norm or (0.90, 0.12)))
                 await asyncio.to_thread(self.scrcpy_client.tap, tx, ty)

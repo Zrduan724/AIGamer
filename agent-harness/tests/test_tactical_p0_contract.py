@@ -441,3 +441,155 @@ def test_routine_upgrade_objective_bypasses_false_risk_block() -> None:
     )
     dec = asyncio.run(policy.decide(_dummy_frame(), spec, LocalTaskMemory()))
     assert dec.kind == "tap"
+
+
+# --------------------------------------------------------------------------- #
+# 6. Dynamic target_box after step 1 + guide_highlight fallback + circuit breakers
+# --------------------------------------------------------------------------- #
+def test_jev_target_box_prompt_switches_to_next_step_after_subaction() -> None:
+    client = JevDecisionClient(api_key="test-key")
+    captured: list[dict[str, Any]] = []
+    client._post_json_sync = lambda payload: captured.append(payload) or {  # type: ignore[method-assign]
+        "answers": {
+            "action": {"choice": "tap_target", "confidence": 0.8},
+            "goal_completed": {"noul": 0.05},
+            "target_visible": {"noul": 0.9},
+            "popup_blocking": {"noul": 0.05},
+            "target_is_risky": {"noul": 0.01},
+        }
+    }
+
+    # Step 0: looks for initial target_description
+    client.decide_tactical_sync(
+        image_bytes=b"jpg",
+        objective="Build Tavern and confirm placement",
+        target_description="Tavern card at bottom",
+        completion_criteria="Tavern placed",
+        tactical_state={"subactions_completed": 0, "structural_changes": 0},
+    )
+    assert "Tavern card at bottom" in captured[-1]["questions"]["target_box"]["instructions"]
+    assert "guide_highlight_box" in captured[-1]["questions"]
+
+    # Step 2 (after 1 sub-action succeeded): switches to next actionable element toward objective
+    client.decide_tactical_sync(
+        image_bytes=b"jpg",
+        objective="Build Tavern and confirm placement",
+        target_description="Tavern card at bottom",
+        completion_criteria="Tavern placed",
+        tactical_state={"subactions_completed": 1, "structural_changes": 1},
+    )
+    box_q = captured[-1]["questions"]["target_box"]["instructions"]
+    assert "SINGLE next UI button" in box_q
+    assert "Build Tavern and confirm placement" in box_q
+
+
+def test_guide_highlight_takes_over_after_two_no_effect_taps() -> None:
+    """Reproduces Step 22 tutorial soft-lock: banner tap does nothing twice -> switch to glowing hammer icon."""
+    policy = JevTacticalPolicy(_StubJev(JevTacticalOutput(  # type: ignore[arg-type]
+        action="tap_target",
+        action_confidence=0.90,
+        target_visible_prob=0.90,
+        target_box=JevBox(left=0.05, top=0.84, right=0.50, bottom=0.90, confidence=0.78),
+        guide_highlight_box=JevBox(left=0.04, top=0.78, right=0.12, bottom=0.86, confidence=0.82),
+        decide_ms=80,
+    )))
+    memory = LocalTaskMemory()
+    memory.action_no_effect_streak["tap"] = 2
+    spec = TacticalTaskSpec(
+        objective="Claim quest reward",
+        target_description="quest banner",
+        completion_criteria="claimed",
+        mode="ui",
+    )
+    dec = asyncio.run(policy.decide(_dummy_frame(), spec, memory))
+    assert dec.kind == "tap"
+    assert dec.metadata.get("source") == "guide_highlight"
+    assert abs(dec.tap_norm[0] - 0.08) < 0.01 and abs(dec.tap_norm[1] - 0.82) < 0.01  # type: ignore[index]
+
+
+def test_back_guard_blocks_low_confidence_and_checks_foreground_package() -> None:
+    # 1. Policy blocks low-confidence back (< 0.60)
+    policy = JevTacticalPolicy(_StubJev(JevTacticalOutput(  # type: ignore[arg-type]
+        action="back",
+        action_confidence=0.45,
+        decide_ms=60,
+    )))
+    spec = TacticalTaskSpec(objective="obj", target_description="tgt", completion_criteria="done")
+    dec = asyncio.run(policy.decide(_dummy_frame(), spec, LocalTaskMemory()))
+    assert dec.kind == "escalate"
+    assert "back_guarded" in dec.reason
+
+    # 2. Controller escalates immediately if foreground leaves target app package after back
+    class _LeftAppScrcpy(_TransitionScrcpy):
+        def get_foreground_package(self) -> str:
+            return "com.huawei.android.launcher"
+
+    scrcpy = _LeftAppScrcpy()
+    ctrl = TacticalController(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        policy=_ScriptedPolicy([TacticalDecision(kind="back", confidence=0.9, reason="try_back")]),
+        task=TacticalTaskSpec(
+            objective="obj",
+            target_description="tgt",
+            completion_criteria="done",
+            app_package_name="com.phs.global",
+            settle_delay_s=0.01,
+        ),
+    )
+
+    async def _run() -> Any:
+        from core.budget import Budget
+
+        return await run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=4,
+            timeout_seconds=10.0,
+            parent_budget=Budget(max_steps=4, max_wall_seconds=10.0),
+        )
+
+    res = asyncio.run(_run())
+    assert res.status == "escalated"
+    assert "left_target_app_after_back" in res.reason
+
+
+def test_scroll_no_effect_disables_scrolling_after_two_attempts() -> None:
+    """Reproduces Step 2: scrolling a non-scrollable overworld map disables scroll after 2 attempts."""
+    scrcpy = _TransitionScrcpy()
+    # Keep canvas completely static so scroll_down has MAD=0
+    scrcpy._tapped = True
+    policy = _ScriptedPolicy([
+        TacticalDecision(kind="scroll_down", confidence=0.5, reason="try_scroll"),
+        TacticalDecision(kind="scroll_down", confidence=0.5, reason="try_scroll"),
+        TacticalDecision(kind="wait", confidence=0.8, reason="fallback"),
+    ])
+    ctrl = TacticalController(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        policy=policy,
+        task=TacticalTaskSpec(
+            objective="obj",
+            target_description="tgt",
+            completion_criteria="done",
+            same_action_no_effect_limit=2,
+            settle_delay_s=0.01,
+        ),
+    )
+
+    async def _run() -> Any:
+        from core.budget import Budget
+
+        return await run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=3,
+            timeout_seconds=10.0,
+            parent_budget=Budget(max_steps=3, max_wall_seconds=10.0),
+        )
+
+    asyncio.run(_run())
+    disabled = ctrl.memory.active_disabled_actions()
+    assert "scroll_down" in disabled and "scroll_up" in disabled

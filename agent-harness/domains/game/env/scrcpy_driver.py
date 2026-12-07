@@ -445,6 +445,24 @@ class ScrcpyClient:
         """
         self._run_adb_sync("shell", "input", "keyevent", "4", timeout=6.0)
 
+    def get_foreground_package(self) -> str:
+        """Return the current Android foreground package name, or '' if unavailable."""
+        try:
+            out = self._run_adb_sync(
+                "shell",
+                "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'",
+                timeout=3.0,
+            )
+        except Exception:
+            return ""
+        import re
+
+        for m in re.finditer(r"([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)/", out):
+            pkg = m.group(1)
+            if pkg not in ("com.android.systemui",):
+                return pkg
+        return ""
+
     def stop(self) -> None:
         self._stop_event.set()
         self._started = False

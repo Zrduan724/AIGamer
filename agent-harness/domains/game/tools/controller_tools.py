@@ -342,6 +342,7 @@ def build_delegate_task_tool(
             scroll_region_norm=active_profile.joystick.scroll_region_norm,
             auto_dismiss_popups=args.auto_dismiss_popups,
             allow_exploration=args.allow_exploration,
+            app_package_name=active_profile.package_name,
             popup_examples_hint=active_profile.perception.popup_examples_hint,
             popup_close_hint=active_profile.perception.popup_close_hint,
         )

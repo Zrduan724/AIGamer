@@ -83,6 +83,10 @@ class TacticalTaskSpec:
     structural_change_mad: float = 26.0
     max_recovery_actions: int = 40
     max_tap_no_effect: int = 12
+    # Local per-action circuit breakers (keep global budgets generous, stop futile single-action loops fast)
+    same_action_no_effect_limit: int = 2
+    max_back_actions: int = 2
+    app_package_name: str = ""
     explore_step_norm: float = 0.24
     resize_width: int = 480
     jpeg_quality: int = 80
@@ -143,9 +147,35 @@ class LocalTaskMemory:
     unexpected_ui_transition: bool = False
     last_action_kind: str = ""
     recovery_actions: int = 0
+    back_actions: int = 0
+    # Per-action consecutive no-effect tracking + temporarily disabled futile actions
+    action_no_effect_streak: dict[str, int] = field(default_factory=dict)
+    disabled_actions: dict[str, int] = field(default_factory=dict)  # action_name -> expiry_step
 
     def active_blocked_directions(self) -> list[str]:
         return [d for d, exp in self.blocked_directions.items() if exp > self.steps_taken]
+
+    def active_disabled_actions(self) -> list[str]:
+        return [a for a, exp in self.disabled_actions.items() if exp > self.steps_taken]
+
+    def disable_action(self, action_name: str, *, ttl_steps: int = 6) -> None:
+        self.disabled_actions[action_name] = self.steps_taken + ttl_steps
+
+    def record_action_outcome(self, action_name: str, *, had_effect: bool, limit: int = 2, ttl_steps: int = 6) -> bool:
+        """
+        Track consecutive no-effect attempts for `action_name`.
+        Returns True if the streak reached `limit` and the action was disabled temporarily.
+        """
+        if had_effect:
+            self.action_no_effect_streak[action_name] = 0
+            return False
+        streak = self.action_no_effect_streak.get(action_name, 0) + 1
+        self.action_no_effect_streak[action_name] = streak
+        if streak >= limit:
+            self.disable_action(action_name, ttl_steps=ttl_steps)
+            self.action_no_effect_streak[action_name] = 0
+            return True
+        return False
 
     def mark_blocked_direction(self, direction: str, *, ttl_steps: int = 4) -> str:
         """Explicitly block a compass sector (e.g. the exact explored direction that just hit a wall)."""
@@ -176,6 +206,7 @@ class LocalTaskMemory:
             "consecutive_stalls": self.consecutive_stalls,
             "last_step_moved": self.last_step_moved,
             "blocked_directions": self.active_blocked_directions(),
+            "disabled_actions": self.active_disabled_actions(),
             "net_displacement_px": [round(self.cumulative_dx_px, 1), round(self.cumulative_dy_px, 1)],
             "net_displacement_dist_px": round(net_dist, 1),
             "recent_actions": self.recent_actions[-5:],
@@ -292,7 +323,10 @@ class JevTacticalPolicy:
         task: TacticalTaskSpec,
         memory: LocalTaskMemory,
     ) -> TacticalDecision:
-        allowed = task.allowed_actions()
+        disabled = set(memory.active_disabled_actions())
+        allowed = [a for a in task.allowed_actions() if a not in disabled]
+        if not allowed:
+            allowed = ["wait", "escalate"]
         blocked_list = memory.active_blocked_directions()
         blocked_set = set(blocked_list)
         use_compass = "explore_direction" in allowed
@@ -423,6 +457,41 @@ class JevTacticalPolicy:
 
         tbox = out.target_box
         tbox_valid = tbox is not None and tbox.confidence >= task.min_box_confidence
+        gbox = out.guide_highlight_box
+        gbox_valid = gbox is not None and gbox.confidence >= max(0.35, task.min_box_confidence)
+
+        # Tutorial/highlight fallback: if the originally requested tap target produced >= 2 no-effect taps
+        # (tutorial soft-lock!) OR is missing while a bright tutorial pointing hand / golden ring is visible,
+        # tap the tutorial highlight instead of hammering a locked banner.
+        if (
+            gbox_valid
+            and gbox is not None
+            and "tap_target" in allowed
+            and out.action != "done"
+            and (
+                memory.action_no_effect_streak.get("tap", 0) >= 2
+                or (
+                    task.mode == "ui"
+                    and not tbox_valid
+                    and out.action in ("tap_target", "scroll_down", "close_panel")
+                    and gbox.confidence >= 0.55
+                )
+            )
+        ):
+            return _attach_trace(
+                TacticalDecision(
+                    kind="tap",
+                    tap_norm=gbox.center,
+                    confidence=gbox.confidence,
+                    goal_completed_prob=out.goal_completed_prob,
+                    target_visible_prob=out.target_visible_prob,
+                    popup_blocking_prob=out.popup_blocking_prob,
+                    decide_ms=out.decide_ms,
+                    raw_action="tap_target",
+                    reason=f"jev_guide_highlight_tap({gbox.center[0]:.2f},{gbox.center[1]:.2f}, c={gbox.confidence:.2f})",
+                    metadata={"box_conf": gbox.confidence, "source": "guide_highlight"},
+                )
+            )
 
         # 0a. Safety gate: block ONLY genuine real-money purchases / recharge / gacha (high threshold 0.72),
         #     and never block normal gameplay upgrades / builds / dispatches requested in objective.
@@ -648,8 +717,14 @@ class JevTacticalPolicy:
                         metadata={"box_conf": tbox.confidence},
                     )
                 )
-            # Proactive fallback: scroll down if UI list scrolling is permitted and target not visible
-            if "scroll_down" in allowed and out.target_visible_prob < 0.55:
+            # In spatial/auto mode, if target_box isn't grounded for tapping, try guide highlight or escalate
+            # instead of blindly scrolling a non-scrollable overworld map.
+            if (
+                "scroll_down" in allowed
+                and task.mode == "ui"
+                and out.target_visible_prob < 0.45
+                and not memory.last_action_kind.startswith("scroll")
+            ):
                 return _attach_trace(
                     TacticalDecision(
                         kind="scroll_down",
@@ -659,7 +734,22 @@ class JevTacticalPolicy:
                         popup_blocking_prob=out.popup_blocking_prob,
                         decide_ms=out.decide_ms,
                         raw_action="scroll_down",
-                        reason="jev_tap_missing_box->proactive_scroll_down",
+                        reason="jev_tap_missing_box->single_ui_scroll_probe",
+                    )
+                )
+            if "drag" in allowed and out.target_visible_prob < 0.40:
+                drag_dir = out.drag_direction if out.drag_direction in DIRECTION_TO_DEG else "move_E"
+                return _attach_trace(
+                    TacticalDecision(
+                        kind="drag",
+                        confidence=max(0.45, out.drag_direction_confidence),
+                        goal_completed_prob=out.goal_completed_prob,
+                        target_visible_prob=out.target_visible_prob,
+                        popup_blocking_prob=out.popup_blocking_prob,
+                        decide_ms=out.decide_ms,
+                        raw_action="drag",
+                        reason=f"jev_tap_missing_box->drag({drag_dir})",
+                        metadata={"drag_direction": drag_dir, "drag_conf": out.drag_direction_confidence},
                     )
                 )
 
@@ -744,6 +834,23 @@ class JevTacticalPolicy:
             )
 
         if out.action in ("close_panel", "back") and out.action in allowed:
+            if out.action == "back" and (
+                memory.back_actions >= task.max_back_actions
+                or out.action_confidence < 0.60
+            ):
+                # Never press Android BACK with low confidence (prevents backing out to home/camera)
+                return _attach_trace(
+                    TacticalDecision(
+                        kind="escalate",
+                        confidence=max(0.70, out.action_confidence),
+                        goal_completed_prob=out.goal_completed_prob,
+                        target_visible_prob=out.target_visible_prob,
+                        popup_blocking_prob=out.popup_blocking_prob,
+                        decide_ms=out.decide_ms,
+                        raw_action="back",
+                        reason=f"back_guarded(used={memory.back_actions}, c={out.action_confidence:.2f})",
+                    )
+                )
             close_box = (
                 out.popup_close_box
                 if out.popup_close_box is not None
