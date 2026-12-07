@@ -44,6 +44,18 @@
 
 ---
 
+## 五、Run 15 验证结论与新暴露的 2 个精确代码 Bug
+
+- **已验证生效的改进**：
+  - `back_key` 从 20 次降为 **0 次**（Step 19 的低置信度 `back` 被 `back_guarded` 拦截，全程未再退出游戏）；
+  - 主城空刷 `scroll_down` 从 57 次降为 **0 次**；`drag` 已能在需要时被触发（2 次）；
+  - Step 33 单次委派内部连跑 **45 步 / 56.7s** 完成战斗 + 过场 + 领奖。
+- **新发现的 2 个精确 Bug**：
+  1. **`disabled=['tap']` 动作名不匹配**：`tactical_controller.py` 写入 `record_action_outcome("tap", ...)`，但 `tactical_policy.py` 的 `allowed_actions()` 使用的动作名是 **`"tap_target"`**，导致 Step 13 和 Step 34 虽然记入了 `disabled=['tap']` 却并未真正禁用 `tap_target`。
+  2. **`target_box` 低置信度穿落与 `guide_highlight_box` 为空**：在 Step 2、6、13 出现 `out.action == "tap_target"` 且 `target_visible_prob > 0.85`，但 `target_box.confidence` 为 `0.18–0.21`（低于 `0.28`），且 `guide_highlight_box` 返回 `None`，直接穿落到 `policy_escalate(act=tap_target)` 提前交还。
+
+---
+
 ## 二、阶段性核心量化收益总结
 
 1. **底层视觉取帧提速 `1,800×`**：`adb screencap`（`1483 ms`）→ `scrcpy v5.0.1` 内存解码流（`0.81 ms` BGR / `10.8 ms` JPEG）。
