@@ -274,6 +274,59 @@ def test_walk_skill_ignores_hud_perimeter_boxes_like_bottom_quest_banner() -> No
     assert sensor.dir_calls >= 1
 
 
+def test_walk_skill_does_not_fire_click_to_move_after_real_joystick_progress() -> None:
+    """
+    Regression guard for Run 22:
+    Once joystick movement has already moved the character >= 25px (`subactions_completed >= 1`),
+    getting snagged on an obstacle later must escalate as `two_strike_obstacle_limit`, NEVER
+    misleading S2 with `click_to_move_suspected`.
+    """
+    class _MoveThenBlockScrcpy(_SimScrcpy):
+        def get_latest_frame(self, *, copy: bool = True) -> ScrcpyFrame:
+            # First 6 reads move cleanly, then freeze at a wall corner
+            if self._reads >= 6:
+                self.shift_per_read = (0, 0)
+            return super().get_latest_frame(copy=copy)
+
+    scrcpy = _MoveThenBlockScrcpy(shift_per_read=(-30, 0))
+    sensor = _ScriptedSensor(
+        boxes=[
+            BoxLocateReading(True, 0.90, (0.65, 0.25, 0.75, 0.35), (0.70, 0.30), 0.85, 0.01, 40),
+        ],
+        directions=[
+            OpenDirectionReading("move_N", 0.85, {"move_N": 0.85}, 40),
+            OpenDirectionReading("move_W", 0.80, {"move_W": 0.80}, 40),
+        ],
+    )
+    ctrl = TacticalController(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        policy=sensor,
+        task=TacticalTaskSpec(
+            objective="Walk north to herb hall",
+            target_description="herb hall",
+            completion_criteria="arrived",
+            skill="walk_to_target",
+            max_obstacle_strikes=2,
+            settle_delay_s=0.01,
+        ),
+        waypoint_tick_ms=10,
+        max_waypoint_ticks=14,
+    )
+    res = asyncio.run(
+        run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=8,
+            timeout_seconds=10.0,
+        )
+    )
+    assert res.status == "escalated"
+    assert "click_to_move_suspected" not in res.reason
+    assert "two_strike_obstacle_limit" in res.reason
+
+
 def test_walk_skill_enforces_two_strike_obstacle_limit() -> None:
     scrcpy = _SimScrcpy(shift_per_read=(0, 0))  # frozen -> always blocked
     sensor = _ScriptedSensor(

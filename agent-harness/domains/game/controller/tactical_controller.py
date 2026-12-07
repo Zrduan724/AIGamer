@@ -581,8 +581,16 @@ class TacticalController(SubLoopExecutor):
                 self.memory.mark_blocked_direction(intended_dir)
 
             # Detect click-to-move / low-texture exploration screen (e.g. dark flashlight grid):
-            # 2 consecutive zero-motion legs while a target box IS visible -> advise S2 to tap directly!
-            if self.memory.no_progress_walk_legs >= 2 and box_valid:
+            # ONLY trigger when joystick movement has NEVER produced meaningful displacement so far
+            # (`subactions_completed == 0` and `net_total_px < 25px`). Once the character has already
+            # walked via joystick, the map is proven joystick-driven and must NOT misclassify a corner
+            # snag as click-to-move.
+            if (
+                self.memory.no_progress_walk_legs >= 2
+                and box_valid
+                and self.memory.subactions_completed == 0
+                and net_total_px < 25.0
+            ):
                 reason = (
                     f"click_to_move_suspected(no_motion_legs={self.memory.no_progress_walk_legs}, "
                     f"visible_box={loc.center_norm})"
