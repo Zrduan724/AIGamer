@@ -15,10 +15,12 @@ from core.events import EventTracer
 from core.subloop import SubLoopExecutor, SubLoopStepOutcome, run_subloop
 from domains.game.controller.tactical_policy import (
     LocalTaskMemory,
-    TacticalDecision,
-    TacticalPolicy,
     TacticalTaskSpec,
+    VisualSensor,
+    _direction_to_screen_point,
+    _nearest_compass_direction,
     encode_frame_jpeg,
+    format_completion_criteria,
 )
 from domains.game.controller.waypoint_controller import WaypointGoal, WaypointWalkController
 from domains.game.env.scrcpy_driver import JoystickDriver, ScrcpyClient
@@ -43,17 +45,27 @@ class TacticalStepTelemetry:
 
 class TacticalController(SubLoopExecutor):
     """
-    Unified Two-Layer System One Tactical Controller (S1-A Brain + S1-B Motor Reflex).
+    Code-Driven System One Skill Controller (with on-demand `VisualSensor`).
 
-    Responsibilities:
-      - S1-A (TacticalPolicy, ~0.5–2 Hz): inspects the live screen + ephemeral `LocalTaskMemory`,
-        selects the next tactical step (walk_polyline, tap, dismiss_popup, scroll, wait, done, escalate).
-      - S1-B (WaypointWalkController + ScrcpyClient touch primitives, 11–25 Hz): executes smooth
-        multi-point joystick movement with optical-flow odometry, ±48° local wall-slide recovery,
-        and <90 ms modal popup braking.
-      - Proactive Completion Contract: keeps running autonomously across multiple pickups,
-        obstacle detours, and routine popups until `completion_criteria` is verified done or a
-        genuine strategic impasse is confirmed.
+    Control flow and exit conditions are owned 100% by deterministic Python skill loops;
+    the lightweight visual model (`VisualSensor`, e.g. Jev) is called strictly as a narrow
+    sensor (`locate_box`, `check_popup`, `check_condition`, `pick_open_direction`) instead of
+    deciding arbitrary control-flow actions.
+
+    Four deterministic skill loops:
+      1. `walk_to_target`:
+         - Traverse optional S2 `waypoints` first (doorway/corridor guide).
+         - Visual-servo lock onto `locate_box(target)` via 25 Hz `WaypointWalkController`.
+         - Inline modal popup dismissal (`check_popup`) when interrupted mid-walk.
+         - 2-Strike obstacle detour rule: allow at most `max_obstacle_strikes` (2) local reroutes;
+           also detect click-to-move dark maps (near-zero flow with visible `target_box`) and escalate fast.
+         - Dual arrival gate: requires real physical movement / proximity + visual feedback check.
+      2. `clear_popups`:
+         - Loop `check_popup()` -> tap `close_center_norm` (or lower-continue fallback) until clear.
+      3. `scroll_and_tap`:
+         - Check `locate_box(target)` -> tap if visible -> otherwise scroll list; stop fast if static.
+      4. `wait_and_collect`:
+         - Poll `check_condition(criteria)` / `check_popup()` at steady intervals for animations & combat.
     """
 
     name = "tactical_controller"
@@ -62,7 +74,7 @@ class TacticalController(SubLoopExecutor):
         self,
         *,
         scrcpy_client: ScrcpyClient,
-        policy: TacticalPolicy,
+        policy: VisualSensor,
         task: TacticalTaskSpec,
         joystick: JoystickDriver | None = None,
         motion_estimator: MotionStateEstimator | None = None,
@@ -80,9 +92,17 @@ class TacticalController(SubLoopExecutor):
         self._max_waypoint_ticks = max_waypoint_ticks
         self.memory = LocalTaskMemory()
         self.telemetry: list[TacticalStepTelemetry] = []
+
+        self._skill = task.resolved_skill()
+        self._criteria_text = format_completion_criteria(
+            task.completion_criteria, task.completion_checks, task.completion_mode
+        )
         self._initial_waypoints_consumed = False
         self._last_frame_bgr: np.ndarray | None = None
-        self._last_tap_px: tuple[int, int] | None = None
+        self._last_box_center: tuple[float, float] | None = None
+        self._clean_popup_streak: int = 0
+        self._scroll_no_effect_streak: int = 0
+        self._tapped_target_in_scroll: bool = False
 
     def _save_step_frame(self, bgr: np.ndarray) -> str | None:
         if self._blob_store is None:
@@ -94,31 +114,6 @@ class TacticalController(SubLoopExecutor):
             return self._blob_store.put_bytes(jpg, ext="jpg")
         except Exception:
             return None
-
-    @staticmethod
-    def _decision_trace_meta(
-        dec: TacticalDecision,
-        *,
-        frame_ref: str | None = None,
-        extra: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        meta: dict[str, Any] = dict(extra or {})
-        meta["decision"] = {
-            "kind": dec.kind,
-            "raw_action": dec.raw_action,
-            "confidence": round(dec.confidence, 3),
-            "goal_completed_prob": round(dec.goal_completed_prob, 3),
-            "target_visible_prob": round(dec.target_visible_prob, 3),
-            "popup_blocking_prob": round(dec.popup_blocking_prob, 3),
-            "tap_norm": [round(dec.tap_norm[0], 3), round(dec.tap_norm[1], 3)] if dec.tap_norm else None,
-            "waypoints": [[round(x, 3), round(y, 3)] for x, y in dec.waypoints] if dec.waypoints else [],
-            "reason": dec.reason,
-        }
-        if frame_ref is not None:
-            meta["frame_ref"] = frame_ref
-        if "jev_trace" in dec.metadata:
-            meta["jev"] = dec.metadata["jev_trace"]
-        return meta
 
     def _norm_to_px(self, x_norm: float, y_norm: float) -> tuple[int, int]:
         w = max(1, self.scrcpy_client.screen_width)
@@ -134,20 +129,16 @@ class TacticalController(SubLoopExecutor):
 
     @staticmethod
     def _frame_mad(a: np.ndarray, b: np.ndarray) -> float:
-        """Mean absolute pixel difference (0-255) on downsampled thumbnails to detect static screens despite idle animations."""
         sa = cv2.resize(a, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32)
         sb = cv2.resize(b, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32)
         return float(np.mean(np.abs(sa - sb)))
 
     @staticmethod
     def _is_dark_loading_screen(bgr: np.ndarray) -> bool:
-        """Detect black/logo scene-transition loading screens."""
         h, _ = bgr.shape[:2]
         top = bgr[: int(h * 0.25), :]
         bot = bgr[int(h * 0.75) :, :]
-        perimeter_luma = float(0.5 * (top.mean() + bot.mean()))
-        overall_luma = float(bgr.mean())
-        return perimeter_luma < 14.0 and overall_luma < 26.0
+        return float(0.5 * (top.mean() + bot.mean())) < 14.0 and float(bgr.mean()) < 26.0
 
     async def _wait_out_loading_screen(self, *, max_wait_s: float = 4.5) -> int:
         t0 = time.monotonic()
@@ -167,49 +158,6 @@ class TacticalController(SubLoopExecutor):
                 break
             break
         return int((time.monotonic() - t0) * 1000) if saw_loading else 0
-
-    async def _scroll(self, direction: str) -> str:
-        x1n, y1n, x2n, y2n = self.task.scroll_region_norm
-        w = max(1, self.scrcpy_client.screen_width)
-        h = max(1, self.scrcpy_client.screen_height)
-        mx = int(round(0.5 * (x1n + x2n) * w))
-        top_y = int(round(y1n * h))
-        bot_y = int(round(y2n * h))
-        if direction == "scroll_down":
-            await asyncio.to_thread(
-                self.scrcpy_client.swipe, mx, bot_y, mx, top_y, duration_ms=340, steps=12
-            )
-            return f"scroll_down({mx},{bot_y}->{mx},{top_y})"
-        await asyncio.to_thread(
-            self.scrcpy_client.swipe, mx, top_y, mx, bot_y, duration_ms=340, steps=12
-        )
-        return f"scroll_up({mx},{top_y}->{mx},{bot_y})"
-
-    async def _drag_viewport(self, direction: str) -> str:
-        """
-        Drag/pan the viewport in the requested compass direction.
-
-        Note the natural touch-pan inversion: to pan the camera East (+X), a finger drags
-        West (-X) across the center of the screen.
-        """
-        from domains.game.controller.jev_client import DIRECTION_TO_DEG
-
-        w = max(1, self.scrcpy_client.screen_width)
-        h = max(1, self.scrcpy_client.screen_height)
-        deg = DIRECTION_TO_DEG.get(direction, 90.0)
-        rad = math.radians(deg)
-        # Viewport move (dx_view, dy_view) requires finger drag in (-dx_view, -dy_view)
-        finger_dx = -math.sin(rad) * 0.28 * w
-        finger_dy = math.cos(rad) * 0.22 * h
-        cx, cy = 0.50 * w, 0.50 * h
-        x1 = max(int(0.10 * w), min(int(0.90 * w), int(round(cx - finger_dx * 0.5))))
-        y1 = max(int(0.18 * h), min(int(0.82 * h), int(round(cy - finger_dy * 0.5))))
-        x2 = max(int(0.10 * w), min(int(0.90 * w), int(round(cx + finger_dx * 0.5))))
-        y2 = max(int(0.18 * h), min(int(0.82 * h), int(round(cy + finger_dy * 0.5))))
-        await asyncio.to_thread(
-            self.scrcpy_client.swipe, x1, y1, x2, y2, duration_ms=380, steps=14
-        )
-        return f"drag({direction}:{x1},{y1}->{x2},{y2})"
 
     def _clone_motion_estimator(self) -> MotionStateEstimator:
         if self._motion_estimator is not None:
@@ -231,7 +179,6 @@ class TacticalController(SubLoopExecutor):
         parent_span_id: str,
         cancel: CancellationToken,
     ) -> tuple[str, str, dict[str, Any]]:
-        """Execute a 1..N point polyline via S1-B (`WaypointWalkController`)."""
         goal = WaypointGoal(
             target_x_norm=waypoints[0][0],
             target_y_norm=waypoints[0][1],
@@ -277,38 +224,590 @@ class TacticalController(SubLoopExecutor):
             "blocked_angle_deg": wp_ctrl.last_blocked_angle_deg,
             "popup": "interrupted_by_popup" in sub_res.reason,
         }
-        # Once the avatar has meaningfully walked (camera tracks avatar back to screen center),
-        # reset any off-center initial `avatar_center_norm` override back to (0.50, 0.50) so
-        # subsequent steps do not keep computing compass vectors from a stale corner coordinate.
         if wp_ctrl.total_traveled_px >= 60.0 and self.task.avatar_center_norm != (0.50, 0.50):
             self.task.avatar_center_norm = (0.50, 0.50)
         return sub_res.status, sub_res.reason, meta
 
-    def _record(
+    async def _scroll(self, direction: str) -> str:
+        x1n, y1n, x2n, y2n = self.task.scroll_region_norm
+        w = max(1, self.scrcpy_client.screen_width)
+        h = max(1, self.scrcpy_client.screen_height)
+        mx = int(round(0.5 * (x1n + x2n) * w))
+        top_y = int(round(y1n * h))
+        bot_y = int(round(y2n * h))
+        if direction == "scroll_down":
+            await asyncio.to_thread(
+                self.scrcpy_client.swipe, mx, bot_y, mx, top_y, duration_ms=340, steps=12
+            )
+            return f"scroll_down({mx},{bot_y}->{mx},{top_y})"
+        await asyncio.to_thread(
+            self.scrcpy_client.swipe, mx, top_y, mx, bot_y, duration_ms=340, steps=12
+        )
+        return f"scroll_up({mx},{top_y}->{mx},{bot_y})"
+
+    def _record_step(
         self,
         step: int,
-        dec: TacticalDecision,
+        *,
+        kind: str,
+        decide_ms: int,
         status: str,
         reason: str,
+        confidence: float = 0.0,
+        goal_completed_prob: float = 0.0,
+        target_visible_prob: float = 0.0,
+        popup_blocking_prob: float = 0.0,
         sub_detail: str = "",
     ) -> None:
-        self.memory.last_action_kind = dec.kind
         self.telemetry.append(
             TacticalStepTelemetry(
                 step=step,
                 policy=self.policy.name,
-                decide_ms=dec.decide_ms,
-                kind=dec.kind,
-                confidence=dec.confidence,
-                goal_completed_prob=dec.goal_completed_prob,
-                target_visible_prob=dec.target_visible_prob,
-                popup_blocking_prob=dec.popup_blocking_prob,
+                decide_ms=decide_ms,
+                kind=kind,
+                confidence=confidence,
+                goal_completed_prob=goal_completed_prob,
+                target_visible_prob=target_visible_prob,
+                popup_blocking_prob=popup_blocking_prob,
                 status=status,
                 reason=reason,
                 sub_detail=sub_detail,
             )
         )
 
+    async def _dismiss_popup_if_present(
+        self,
+        frame_bgr: np.ndarray,
+        *,
+        step_index: int,
+        frame_ref: str | None,
+    ) -> SubLoopStepOutcome | None:
+        """Sensor check for blocking modal popup; taps close box if present and returns continue outcome."""
+        if not self.task.auto_dismiss_popups:
+            return None
+        pop = await self.policy.check_popup(
+            frame_bgr,
+            popup_examples_hint=self.task.popup_examples_hint,
+            popup_close_hint=self.task.popup_close_hint,
+        )
+        if not pop.blocking and pop.blocking_prob < self.task.popup_prob_threshold:
+            return None
+        if self.memory.popups_dismissed >= self.task.max_popup_dismissals:
+            reason = f"popup_dismiss_cap_reached({self.memory.popups_dismissed})"
+            self._record_step(
+                step_index,
+                kind="escalate",
+                decide_ms=pop.decide_ms,
+                status="escalate",
+                reason=reason,
+                popup_blocking_prob=pop.blocking_prob,
+            )
+            return SubLoopStepOutcome(
+                status="escalate",
+                action="escalate",
+                reason=reason,
+                timings_ms={"decide_ms": pop.decide_ms},
+                metadata={"frame_ref": frame_ref, "skill": self._skill},
+            )
+
+        tap_norm = (
+            pop.close_center_norm
+            if (pop.close_center_norm is not None and pop.close_confidence >= self.task.min_box_confidence)
+            else (0.50, 0.86)
+        )
+        tx, ty = self._norm_to_px(*tap_norm)
+        await asyncio.to_thread(self.scrcpy_client.tap, tx, ty)
+        self.memory.popups_dismissed += 1
+        self.memory.record_action(f"dismiss_popup({tx},{ty})")
+        await asyncio.sleep(self.task.settle_delay_s)
+        await self._wait_out_loading_screen()
+        self._record_step(
+            step_index,
+            kind="dismiss_popup",
+            decide_ms=pop.decide_ms,
+            status="continue",
+            reason=f"popup_dismissed(prob={pop.blocking_prob:.2f})",
+            popup_blocking_prob=pop.blocking_prob,
+            sub_detail=f"tap({tx},{ty})",
+        )
+        return SubLoopStepOutcome(
+            status="continue",
+            action=f"dismiss_popup({tx},{ty})",
+            reason=f"popup_prob={pop.blocking_prob:.2f}",
+            timings_ms={"decide_ms": pop.decide_ms},
+            metadata={"frame_ref": frame_ref, "tap_px": [tx, ty], "skill": self._skill},
+        )
+
+    # ------------------------------------------------------------------ #
+    # Skill 1: `walk_to_target` (polyline + visual servo + 2-strike + dual arrival gate)
+    # ------------------------------------------------------------------ #
+    async def _step_walk(
+        self,
+        step_index: int,
+        frame_bgr: np.ndarray,
+        frame_ref: str | None,
+        *,
+        tracer: EventTracer,
+        parent_span_id: str,
+        cancel: CancellationToken,
+    ) -> SubLoopStepOutcome:
+        # 1a. Traverse S2-supplied initial waypoints first (only once)
+        if self.task.waypoints and not self._initial_waypoints_consumed:
+            self._initial_waypoints_consumed = True
+            wp_status, wp_reason, wp_meta = await self._run_waypoint_leg(
+                self.task.waypoints,
+                reason=f"polyline:{self.task.objective[:48]}",
+                tracer=tracer,
+                parent_span_id=parent_span_id,
+                cancel=cancel,
+            )
+            net_leg_px = math.hypot(float(wp_meta.get("dx_px", 0.0)), float(wp_meta.get("dy_px", 0.0)))
+            if wp_meta.get("popup"):
+                return SubLoopStepOutcome(
+                    status="continue",
+                    action="walk_interrupted_by_popup",
+                    reason=wp_reason,
+                    metadata=wp_meta,
+                )
+            if wp_status == "escalated":
+                self.memory.obstacle_strikes += 1
+                if wp_meta.get("blocked_angle_deg") is not None:
+                    self.memory.mark_blocked_angle(float(wp_meta["blocked_angle_deg"]))
+                self.memory.last_event_note = f"Initial polyline blocked ({wp_reason}); switching to visual servo."
+            elif net_leg_px >= 10.0 or wp_meta.get("already_at_target"):
+                self.memory.subactions_completed += 1
+                if self.task.dwell_seconds > 0.0:
+                    await asyncio.sleep(self.task.dwell_seconds)
+            self._record_step(
+                step_index,
+                kind="walk_polyline",
+                decide_ms=0,
+                status="continue",
+                reason=f"initial_polyline:{wp_status}",
+                sub_detail=wp_reason,
+            )
+            return SubLoopStepOutcome(
+                status="continue",
+                action=f"initial_polyline({len(self.task.waypoints)}pts)",
+                reason=f"{wp_status}:{wp_reason}",
+                metadata=wp_meta,
+            )
+
+        # 1b. Check for inline modal popup first (especially right after a walk or pickup)
+        pop_outcome = await self._dismiss_popup_if_present(
+            frame_bgr, step_index=step_index, frame_ref=frame_ref
+        )
+        if pop_outcome is not None:
+            return pop_outcome
+
+        # 1c. Ask VisualSensor where the target box is right now
+        loc = await self.policy.locate_box(
+            frame_bgr,
+            self.task.target_description,
+            hint=self.task.hint,
+            objective=self.task.objective,
+        )
+
+        # Safety gate for real-money / paid gacha targets
+        if not self.task.allow_risky_targets and loc.risky_prob >= 0.72:
+            reason = f"risky_target_blocked(risk={loc.risky_prob:.2f})"
+            self._record_step(step_index, kind="escalate", decide_ms=loc.decide_ms, status="escalate", reason=reason)
+            return SubLoopStepOutcome(status="escalate", action="escalate", reason=reason)
+
+        box_valid = loc.center_norm is not None and loc.confidence >= self.task.min_box_confidence
+
+        # 1d. Dual Arrival Gate:
+        #     Physical gate (real displacement or target right under avatar) + Visual gate (check_condition)
+        w = max(320, self.scrcpy_client.screen_width or 496)
+        h = max(480, self.scrcpy_client.screen_height or 1080)
+        box_dist_px: float | None = None
+        if box_valid and loc.center_norm is not None:
+            box_dist_px = math.hypot(
+                (loc.center_norm[0] - self.task.avatar_center_norm[0]) * w,
+                (loc.center_norm[1] - self.task.avatar_center_norm[1]) * h,
+            )
+
+        net_total_px = math.hypot(self.memory.cumulative_dx_px, self.memory.cumulative_dy_px)
+        physical_ready = (
+            (box_dist_px is not None and box_dist_px <= 42.0 * (w / 496.0))
+            or (self.memory.subactions_completed >= 1 and not loc.visible and net_total_px >= 15.0)
+        )
+        if physical_ready:
+            if box_dist_px is not None and box_dist_px <= 42.0 * (w / 496.0) and self.task.dwell_seconds > 0.0:
+                await asyncio.sleep(self.task.dwell_seconds)
+            cond = await self.policy.check_condition(
+                frame_bgr,
+                self._criteria_text,
+                start_jpeg=self.memory.start_frame_jpeg,
+                tactical_state=self.memory.to_policy_dict(),
+            )
+            if cond.satisfied or (self.memory.subactions_completed >= 1 and not loc.visible and net_total_px >= 25.0):
+                reason = (
+                    f"dual_gate_arrived(dist_px={box_dist_px if box_dist_px is not None else -1:.1f}, "
+                    f"net_px={net_total_px:.1f}, cond_prob={cond.prob:.2f})"
+                )
+                self._record_step(
+                    step_index,
+                    kind="done",
+                    decide_ms=loc.decide_ms + cond.decide_ms,
+                    status="done",
+                    reason=reason,
+                    goal_completed_prob=cond.prob,
+                    target_visible_prob=loc.visible_prob,
+                )
+                return SubLoopStepOutcome(
+                    status="done",
+                    action="done",
+                    reason=reason,
+                    timings_ms={"decide_ms": loc.decide_ms + cond.decide_ms},
+                    metadata={"frame_ref": frame_ref, "net_px": round(net_total_px, 1)},
+                )
+
+        # 1e. Decide next waypoint: either visual-servo straight to visible box, OR pick open direction (bounded by 2-strike)
+        blocked_set = set(self.memory.active_blocked_directions())
+        waypoints: list[tuple[float, float]] | None = None
+        intended_dir = ""
+        source = ""
+
+        if box_valid and loc.center_norm is not None:
+            cx = max(0.06, min(0.94, loc.center_norm[0]))
+            cy = max(0.08, min(0.92, loc.center_norm[1]))
+            box_dir = _nearest_compass_direction(
+                cx - self.task.avatar_center_norm[0],
+                cy - self.task.avatar_center_norm[1],
+            )
+            if box_dir not in blocked_set:
+                waypoints = [(cx, cy)]
+                intended_dir = box_dir
+                source = "visual_servo_box"
+
+        if waypoints is None:
+            # 2-Strike Rule: if we already hit 2 obstacles without clearing, escalate fast to S2!
+            if self.memory.obstacle_strikes >= self.task.max_obstacle_strikes:
+                reason = f"two_strike_obstacle_limit(strikes={self.memory.obstacle_strikes}, blocked={list(blocked_set)})"
+                self._record_step(step_index, kind="escalate", decide_ms=loc.decide_ms, status="escalate", reason=reason)
+                return SubLoopStepOutcome(
+                    status="escalate",
+                    action="escalate",
+                    reason=reason,
+                    timings_ms={"decide_ms": loc.decide_ms},
+                    metadata={"frame_ref": frame_ref, "blocked": list(blocked_set)},
+                )
+            dir_read = await self.policy.pick_open_direction(
+                frame_bgr,
+                objective=self.task.objective,
+                avatar_norm=self.task.avatar_center_norm,
+                blocked_directions=list(blocked_set),
+                hint=self.task.hint,
+            )
+            if dir_read.direction is None:
+                reason = f"no_open_direction(blocked={list(blocked_set)})"
+                self._record_step(step_index, kind="escalate", decide_ms=loc.decide_ms + dir_read.decide_ms, status="escalate", reason=reason)
+                return SubLoopStepOutcome(status="escalate", action="escalate", reason=reason)
+            intended_dir = dir_read.direction
+            waypoints = [
+                _direction_to_screen_point(
+                    intended_dir,
+                    avatar_norm=self.task.avatar_center_norm,
+                    step_norm=self.task.explore_step_norm,
+                )
+            ]
+            source = "open_direction_probe"
+
+        # Execute leg via 25 Hz WaypointWalkController
+        wp_status, wp_reason, wp_meta = await self._run_waypoint_leg(
+            waypoints,
+            reason=f"{source}:{self.task.objective[:40]}",
+            tracer=tracer,
+            parent_span_id=parent_span_id,
+            cancel=cancel,
+        )
+        net_leg_px = math.hypot(float(wp_meta.get("dx_px", 0.0)), float(wp_meta.get("dy_px", 0.0)))
+
+        if wp_meta.get("popup"):
+            self.memory.subactions_completed += 1
+            self._record_step(step_index, kind="walk_polyline", decide_ms=loc.decide_ms, status="continue", reason="walk_popup_interrupt")
+            return SubLoopStepOutcome(status="continue", action="walk_interrupted_by_popup", reason=wp_reason, metadata=wp_meta)
+
+        if wp_status == "escalated" or net_leg_px < 8.0:
+            self.memory.obstacle_strikes += 1
+            self.memory.no_progress_walk_legs += 1
+            if wp_meta.get("blocked_angle_deg") is not None:
+                self.memory.mark_blocked_angle(float(wp_meta["blocked_angle_deg"]))
+            if intended_dir:
+                self.memory.mark_blocked_direction(intended_dir)
+
+            # Detect click-to-move / low-texture exploration screen (e.g. dark flashlight grid):
+            # 2 consecutive zero-motion legs while a target box IS visible -> advise S2 to tap directly!
+            if self.memory.no_progress_walk_legs >= 2 and box_valid:
+                reason = (
+                    f"click_to_move_suspected(no_motion_legs={self.memory.no_progress_walk_legs}, "
+                    f"visible_box={loc.center_norm})"
+                )
+                self._record_step(step_index, kind="escalate", decide_ms=loc.decide_ms, status="escalate", reason=reason)
+                return SubLoopStepOutcome(
+                    status="escalate",
+                    action="escalate",
+                    reason=reason,
+                    metadata={"frame_ref": frame_ref, "suggested_tap_norm": loc.center_norm},
+                )
+            if self.memory.obstacle_strikes >= self.task.max_obstacle_strikes:
+                reason = f"two_strike_obstacle_limit(strikes={self.memory.obstacle_strikes}, last={wp_reason})"
+                self._record_step(step_index, kind="escalate", decide_ms=loc.decide_ms, status="escalate", reason=reason)
+                return SubLoopStepOutcome(
+                    status="escalate",
+                    action="escalate",
+                    reason=reason,
+                    metadata={"frame_ref": frame_ref, **wp_meta},
+                )
+        else:
+            self.memory.obstacle_strikes = 0
+            self.memory.no_progress_walk_legs = 0
+            self.memory.subactions_completed += 1
+            if wp_meta.get("already_at_target") and self.task.dwell_seconds > 0.0:
+                await asyncio.sleep(self.task.dwell_seconds)
+
+        self._record_step(
+            step_index,
+            kind="walk_polyline",
+            decide_ms=loc.decide_ms,
+            status="continue",
+            reason=f"{source}({intended_dir}, net={net_leg_px:.0f}px)",
+            confidence=loc.confidence,
+            target_visible_prob=loc.visible_prob,
+            sub_detail=wp_reason,
+        )
+        return SubLoopStepOutcome(
+            status="continue",
+            action=f"walk_polyline({len(waypoints)}pts)",
+            reason=f"{source}:{wp_reason}",
+            timings_ms={"decide_ms": loc.decide_ms},
+            metadata={"frame_ref": frame_ref, **wp_meta},
+        )
+
+    # ------------------------------------------------------------------ #
+    # Skill 2: `clear_popups` (code loop dismissing consecutive dialogs/rewards)
+    # ------------------------------------------------------------------ #
+    async def _step_clear_popups(
+        self,
+        step_index: int,
+        frame_bgr: np.ndarray,
+        frame_ref: str | None,
+    ) -> SubLoopStepOutcome:
+        pop = await self.policy.check_popup(
+            frame_bgr,
+            popup_examples_hint=self.task.popup_examples_hint,
+            popup_close_hint=self.task.popup_close_hint,
+        )
+        if not pop.blocking and pop.blocking_prob < 0.55:
+            # Screen is clear of popups -> verify completion or require 1 consecutive clean frame
+            self._clean_popup_streak += 1
+            if self._clean_popup_streak >= 1:
+                reason = f"popups_cleared(dismissed={self.memory.popups_dismissed}, prob={pop.blocking_prob:.2f})"
+                self._record_step(
+                    step_index,
+                    kind="done",
+                    decide_ms=pop.decide_ms,
+                    status="done",
+                    reason=reason,
+                    popup_blocking_prob=pop.blocking_prob,
+                )
+                return SubLoopStepOutcome(
+                    status="done",
+                    action="done",
+                    reason=reason,
+                    timings_ms={"decide_ms": pop.decide_ms},
+                    metadata={"frame_ref": frame_ref},
+                )
+
+        self._clean_popup_streak = 0
+        if self.memory.popups_dismissed >= self.task.max_popup_dismissals:
+            reason = f"popup_dismiss_cap_reached({self.memory.popups_dismissed})"
+            self._record_step(step_index, kind="escalate", decide_ms=pop.decide_ms, status="escalate", reason=reason)
+            return SubLoopStepOutcome(status="escalate", action="escalate", reason=reason)
+
+        tap_norm = (
+            pop.close_center_norm
+            if (pop.close_center_norm is not None and pop.close_confidence >= self.task.min_box_confidence)
+            else (0.50, 0.86)
+        )
+        tx, ty = self._norm_to_px(*tap_norm)
+        await asyncio.to_thread(self.scrcpy_client.tap, tx, ty)
+        self.memory.popups_dismissed += 1
+        self.memory.subactions_completed += 1
+        await asyncio.sleep(self.task.settle_delay_s)
+        await self._wait_out_loading_screen()
+
+        post_frame = self.scrcpy_client.get_latest_frame(copy=True)
+        no_effect = post_frame is not None and self._frame_mad(frame_bgr, post_frame.bgr) < 4.5
+        if no_effect:
+            self.memory.consecutive_stalls += 1
+            if self.memory.consecutive_stalls >= 3:
+                reason = f"popup_dismiss_stuck_at({tx},{ty})"
+                self._record_step(step_index, kind="escalate", decide_ms=pop.decide_ms, status="escalate", reason=reason)
+                return SubLoopStepOutcome(status="escalate", action="escalate", reason=reason)
+        else:
+            self.memory.consecutive_stalls = 0
+
+        self._record_step(
+            step_index,
+            kind="dismiss_popup",
+            decide_ms=pop.decide_ms,
+            status="continue",
+            reason=f"dismissed(prob={pop.blocking_prob:.2f})",
+            popup_blocking_prob=pop.blocking_prob,
+            sub_detail=f"tap({tx},{ty})",
+        )
+        return SubLoopStepOutcome(
+            status="continue",
+            action=f"dismiss_popup({tx},{ty})",
+            reason=f"popup_prob={pop.blocking_prob:.2f}",
+            timings_ms={"decide_ms": pop.decide_ms},
+            metadata={"frame_ref": frame_ref, "tap_px": [tx, ty]},
+        )
+
+    # ------------------------------------------------------------------ #
+    # Skill 3: `scroll_and_tap` (scroll list until visible -> tap -> done)
+    # ------------------------------------------------------------------ #
+    async def _step_scroll_and_tap(
+        self,
+        step_index: int,
+        frame_bgr: np.ndarray,
+        frame_ref: str | None,
+    ) -> SubLoopStepOutcome:
+        if self._tapped_target_in_scroll:
+            cond = await self.policy.check_condition(
+                frame_bgr,
+                self._criteria_text,
+                start_jpeg=self.memory.start_frame_jpeg,
+                tactical_state=self.memory.to_policy_dict(),
+            )
+            if cond.satisfied or self.memory.structural_changes >= 1:
+                reason = f"scroll_and_tap_completed(cond={cond.prob:.2f})"
+                self._record_step(step_index, kind="done", decide_ms=cond.decide_ms, status="done", reason=reason)
+                return SubLoopStepOutcome(status="done", action="done", reason=reason)
+
+        loc = await self.policy.locate_box(
+            frame_bgr,
+            self.task.target_description,
+            hint=self.task.hint,
+            objective=self.task.objective,
+        )
+        if not self.task.allow_risky_targets and loc.risky_prob >= 0.72:
+            reason = f"risky_target_blocked(risk={loc.risky_prob:.2f})"
+            self._record_step(step_index, kind="escalate", decide_ms=loc.decide_ms, status="escalate", reason=reason)
+            return SubLoopStepOutcome(status="escalate", action="escalate", reason=reason)
+
+        if loc.visible and loc.center_norm is not None and loc.confidence >= self.task.min_box_confidence:
+            tx, ty = self._norm_to_px(*loc.center_norm)
+            await asyncio.to_thread(self.scrcpy_client.tap, tx, ty)
+            self._tapped_target_in_scroll = True
+            self.memory.subactions_completed += 1
+            await asyncio.sleep(self.task.settle_delay_s)
+            await self._wait_out_loading_screen()
+            self._record_step(
+                step_index,
+                kind="tap",
+                decide_ms=loc.decide_ms,
+                status="continue",
+                reason=f"tapped_found_item({tx},{ty})",
+                target_visible_prob=loc.visible_prob,
+            )
+            return SubLoopStepOutcome(
+                status="continue",
+                action=f"tap({tx},{ty})",
+                reason="found_and_tapped",
+                timings_ms={"decide_ms": loc.decide_ms},
+                metadata={"frame_ref": frame_ref, "tap_px": [tx, ty]},
+            )
+
+        if self.memory.scroll_attempts >= self.task.max_scroll_attempts:
+            reason = f"scroll_item_not_found_after_{self.memory.scroll_attempts}_scrolls"
+            self._record_step(step_index, kind="escalate", decide_ms=loc.decide_ms, status="escalate", reason=reason)
+            return SubLoopStepOutcome(status="escalate", action="escalate", reason=reason)
+
+        detail = await self._scroll("scroll_down")
+        self.memory.scroll_attempts += 1
+        await asyncio.sleep(self.task.settle_delay_s)
+        post_frame = self.scrcpy_client.get_latest_frame(copy=True)
+        no_effect = post_frame is not None and self._frame_mad(frame_bgr, post_frame.bgr) < 4.5
+        if no_effect:
+            self._scroll_no_effect_streak += 1
+            if self._scroll_no_effect_streak >= self.task.same_action_no_effect_limit:
+                reason = "scroll_not_scrollable_stopped_fast"
+                self._record_step(step_index, kind="escalate", decide_ms=loc.decide_ms, status="escalate", reason=reason)
+                return SubLoopStepOutcome(status="escalate", action="escalate", reason=reason)
+        else:
+            self._scroll_no_effect_streak = 0
+
+        self._record_step(step_index, kind="scroll_down", decide_ms=loc.decide_ms, status="continue", reason=detail)
+        return SubLoopStepOutcome(
+            status="continue",
+            action=detail,
+            reason="scrolling_to_find_target",
+            timings_ms={"decide_ms": loc.decide_ms},
+            metadata={"frame_ref": frame_ref},
+        )
+
+    # ------------------------------------------------------------------ #
+    # Skill 4: `wait_and_collect` (wait combat/animation -> claim victory popups -> done)
+    # ------------------------------------------------------------------ #
+    async def _step_wait_and_collect(
+        self,
+        step_index: int,
+        frame_bgr: np.ndarray,
+        frame_ref: str | None,
+    ) -> SubLoopStepOutcome:
+        cond = await self.policy.check_condition(
+            frame_bgr,
+            self._criteria_text,
+            start_jpeg=self.memory.start_frame_jpeg,
+            tactical_state=self.memory.to_policy_dict(),
+        )
+        if cond.satisfied:
+            reason = f"wait_condition_satisfied(prob={cond.prob:.2f}, popups={self.memory.popups_dismissed})"
+            self._record_step(
+                step_index,
+                kind="done",
+                decide_ms=cond.decide_ms,
+                status="done",
+                reason=reason,
+                goal_completed_prob=cond.prob,
+            )
+            return SubLoopStepOutcome(
+                status="done",
+                action="done",
+                reason=reason,
+                timings_ms={"decide_ms": cond.decide_ms},
+                metadata={"frame_ref": frame_ref},
+            )
+
+        pop_outcome = await self._dismiss_popup_if_present(
+            frame_bgr, step_index=step_index, frame_ref=frame_ref
+        )
+        if pop_outcome is not None:
+            return pop_outcome
+
+        await asyncio.sleep(max(0.8, self.task.settle_delay_s))
+        self._record_step(
+            step_index,
+            kind="wait",
+            decide_ms=cond.decide_ms,
+            status="continue",
+            reason=f"waiting(cond_prob={cond.prob:.2f})",
+            goal_completed_prob=cond.prob,
+        )
+        return SubLoopStepOutcome(
+            status="continue",
+            action="wait",
+            reason=f"cond_prob={cond.prob:.2f}",
+            timings_ms={"decide_ms": cond.decide_ms},
+            metadata={"frame_ref": frame_ref},
+        )
+
+    # ------------------------------------------------------------------ #
+    # Main SubLoop step dispatcher
+    # ------------------------------------------------------------------ #
     async def step(
         self,
         step_index: int,
@@ -325,72 +824,11 @@ class TacticalController(SubLoopExecutor):
             await asyncio.sleep(0.08)
             return SubLoopStepOutcome(status="continue", action="wait_frame", reason="no_frame")
 
-        # Capture clean initial frame once at task start (non-loading) for before/after delta checks
         if self.memory.start_frame_jpeg is None and not self._is_dark_loading_screen(frame.bgr):
             self.memory.start_frame_jpeg = encode_frame_jpeg(
-                frame.bgr,
-                resize_width=self.task.resize_width,
-                jpeg_quality=self.task.jpeg_quality,
+                frame.bgr, resize_width=self.task.resize_width, jpeg_quality=self.task.jpeg_quality
             )
 
-        # Fast-path: if System Two supplied an explicit initial polyline in spatial/hybrid mode,
-        # run it first on step 1 and then hand control straight into S1-A.
-        # In pure `mode="ui"`, waypoints are never joystick walks (ignore accidental waypoints).
-        if (
-            step_index == 1
-            and self.task.mode != "ui"
-            and self.task.waypoints
-            and not self._initial_waypoints_consumed
-        ):
-            self._initial_waypoints_consumed = True
-            wp_status, wp_reason, wp_meta = await self._run_waypoint_leg(
-                self.task.waypoints,
-                reason=f"initial_polyline:{self.task.objective[:60]}",
-                tracer=tracer,
-                parent_span_id=parent_span_id,
-                cancel=cancel,
-            )
-            net_leg_px = math.hypot(
-                float(wp_meta.get("dx_px", 0.0)), float(wp_meta.get("dy_px", 0.0))
-            )
-            self.memory.last_step_moved = net_leg_px >= 10.0
-            self.memory.record_action(
-                f"initial_polyline({len(self.task.waypoints)}pts)->{wp_status}(net={net_leg_px:.0f}px)"
-            )
-            if wp_meta.get("popup"):
-                self.memory.last_event_note = (
-                    "Popup interrupted initial walk; dismiss the popup and continue the task."
-                )
-            elif wp_status == "escalated" and wp_meta.get("blocked_angle_deg") is not None:
-                blk = self.memory.mark_blocked_angle(float(wp_meta["blocked_angle_deg"]))
-                self.memory.consecutive_stalls += 1
-                self.memory.last_event_note = (
-                    f"Initial polyline blocked near {blk} (net={net_leg_px:.0f}px); route around it."
-                )
-            else:
-                if net_leg_px >= 10.0 or wp_meta.get("already_at_target"):
-                    self.memory.subactions_completed += 1
-                    self.memory.consecutive_stalls = 0
-                    if self.task.dwell_seconds > 0.0:
-                        await asyncio.sleep(self.task.dwell_seconds)
-                    self.memory.last_event_note = (
-                        f"Initial polyline reached destination (net={net_leg_px:.0f}px"
-                        + (f", dwelled {self.task.dwell_seconds:.1f}s" if self.task.dwell_seconds > 0 else "")
-                        + "); compare start_screen vs screen to check if done."
-                    )
-                else:
-                    self.memory.consecutive_stalls += 1
-                    self.memory.last_event_note = (
-                        f"Initial polyline barely moved (net={net_leg_px:.0f}px); adjust direction."
-                    )
-            return SubLoopStepOutcome(
-                status="continue",
-                action=f"initial_polyline({len(self.task.waypoints)}pts)",
-                reason=f"{wp_status}:{wp_reason}",
-                metadata=wp_meta,
-            )
-
-        # Wait out any black scene transition before asking S1-A
         if self._is_dark_loading_screen(frame.bgr):
             waited_ms = await self._wait_out_loading_screen()
             return SubLoopStepOutcome(
@@ -405,549 +843,31 @@ class TacticalController(SubLoopExecutor):
             if self._last_frame_bgr is not None
             else 0.0
         )
-        frame_unchanged = bool(
-            (self.memory.last_frame_hash and cur_hash == self.memory.last_frame_hash)
-            or (self._last_frame_bgr is not None and mad_vs_prev < 4.5)
-        )
-
-        # Structural screen transition: a big MAD jump invalidates the delegated context
-        # (reward cutscene, forced dialog, brand-new panel). Reset stall counters so S1-A
-        # re-reads the screen instead of grinding on stale completion criteria.
         self.memory.last_screen_mad = mad_vs_prev
         if mad_vs_prev >= self.task.structural_change_mad:
             self.memory.structural_changes += 1
             self.memory.steps_since_structural_change = 0
-            self.memory.consecutive_stalls = 0
-            self.memory.consecutive_escalate_votes = 0
-            # Refresh the local phase anchor frame on structural scene changes so `start_screen`
-            # stays relevant to the current sub-screen instead of comparing against an old scene.
             self.memory.start_frame_jpeg = encode_frame_jpeg(
-                frame.bgr,
-                resize_width=self.task.resize_width,
-                jpeg_quality=self.task.jpeg_quality,
-            )
-            # Only "unexpected" when the jump follows our own panel/tap action, not our walking.
-            if self.memory.last_action_kind in (
-                "tap",
-                "dismiss_popup",
-                "close_panel",
-                "back",
-                "scroll_down",
-                "scroll_up",
-            ):
-                self.memory.unexpected_ui_transition = True
-            self.memory.last_event_note = (
-                f"Screen changed structurally (MAD={mad_vs_prev:.1f}); previous completion "
-                "context may no longer apply — re-evaluate before continuing."
+                frame.bgr, resize_width=self.task.resize_width, jpeg_quality=self.task.jpeg_quality
             )
         else:
             self.memory.steps_since_structural_change += 1
 
         self.memory.last_frame_hash = cur_hash
         self._last_frame_bgr = frame.bgr.copy()
-
-        # 1. Ask S1-A TacticalPolicy for next tactical decision
         step_frame_ref = self._save_step_frame(frame.bgr)
-        dec = await self.policy.decide(frame.bgr, self.task, self.memory)
 
-        # 2. Task completed
-        if dec.kind == "done":
-            self._record(step_index, dec, "done", dec.reason)
-            return SubLoopStepOutcome(
-                status="done",
-                action="done",
-                reason=dec.reason,
-                timings_ms={"decide_ms": dec.decide_ms},
-                metadata=self._decision_trace_meta(
-                    dec,
-                    frame_ref=step_frame_ref,
-                    extra={
-                        "subactions_completed": self.memory.subactions_completed,
-                        "popups_dismissed": self.memory.popups_dismissed,
-                        "net_dx_px": round(self.memory.cumulative_dx_px, 1),
-                        "net_dy_px": round(self.memory.cumulative_dy_px, 1),
-                    },
-                ),
-            )
-
-        # 3. Genuine impasse escalation (proactive gate: require either high confidence,
-        #    consecutive escalate votes, or exhausted local stall retries)
-        if dec.kind == "escalate":
-            self.memory.consecutive_escalate_votes += 1
-            should_escalate = (
-                dec.confidence >= self.task.escalate_conf_threshold
-                or self.memory.consecutive_escalate_votes >= 2
-                or self.memory.consecutive_stalls >= self.task.max_consecutive_stalls
-            )
-            if should_escalate:
-                self._record(step_index, dec, "escalate", dec.reason)
-                return SubLoopStepOutcome(
-                    status="escalate",
-                    action="escalate",
-                    reason=dec.reason,
-                    timings_ms={"decide_ms": dec.decide_ms},
-                    metadata=self._decision_trace_meta(
-                        dec,
-                        frame_ref=step_frame_ref,
-                        extra={
-                            "subactions_completed": self.memory.subactions_completed,
-                            "popups_dismissed": self.memory.popups_dismissed,
-                            "stalls": self.memory.consecutive_stalls,
-                        },
-                    ),
-                )
-            # One cautious retry pause before giving up
-            self.memory.last_event_note = f"Soft escalate ({dec.reason}); re-checking next frame."
-            await asyncio.sleep(self.task.settle_delay_s)
-            self._record(step_index, dec, "continue", "soft_escalate_recheck")
-            return SubLoopStepOutcome(
-                status="continue",
-                action="recheck_before_escalate",
-                reason=dec.reason,
-                timings_ms={"decide_ms": dec.decide_ms},
-                metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref),
-            )
-
-        # Reset escalate vote counter when S1-A produces an actionable step
-        self.memory.consecutive_escalate_votes = 0
-
-        # 4. Inline modal popup dismissal (never bounces back to System Two)
-        if dec.kind == "dismiss_popup":
-            if self.memory.popups_dismissed >= self.task.max_popup_dismissals:
-                reason = f"popup_dismiss_cap_reached({self.memory.popups_dismissed})"
-                self._record(step_index, dec, "escalate", reason)
-                return SubLoopStepOutcome(
-                    status="escalate",
-                    action="escalate",
-                    reason=reason,
-                    timings_ms={"decide_ms": dec.decide_ms},
-                    metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref),
-                )
-            tx, ty = self._norm_to_px(*(dec.tap_norm or (0.50, 0.86)))
-            await asyncio.to_thread(self.scrcpy_client.tap, tx, ty)
-            self.memory.popups_dismissed += 1
-            self.memory.record_action(f"dismiss_popup({tx},{ty})")
-            await asyncio.sleep(self.task.settle_delay_s)
-            loading_ms = await self._wait_out_loading_screen()
-            post_frame = self.scrcpy_client.get_latest_frame(copy=True)
-            popup_no_effect = (
-                loading_ms == 0
-                and post_frame is not None
-                and self._frame_mad(frame.bgr, post_frame.bgr) < 4.5
-            )
-            if popup_no_effect:
-                self.memory.consecutive_stalls += 1
-                self.memory.last_event_note = (
-                    f"Popup dismiss tap ({tx},{ty}) had no visual effect; try another close/X button or escalate."
-                )
-                if self.memory.consecutive_stalls >= 2:
-                    reason = f"popup_dismiss_no_effect_at({tx},{ty})"
-                    self._record(step_index, dec, "escalate", reason, f"tap({tx},{ty})")
-                    return SubLoopStepOutcome(
-                        status="escalate",
-                        action="escalate",
-                        reason=reason,
-                        timings_ms={"decide_ms": dec.decide_ms, "loading_ms": loading_ms},
-                        metadata=self._decision_trace_meta(
-                            dec, frame_ref=step_frame_ref, extra={"tap_px": [tx, ty], "no_effect": True}
-                        ),
-                    )
-            else:
-                self.memory.consecutive_stalls = 0
-                self.memory.last_event_note = "Dismissed routine popup; continue primary objective."
-            self._record(step_index, dec, "continue", dec.reason, f"tap({tx},{ty})")
-            return SubLoopStepOutcome(
-                status="continue",
-                action=f"dismiss_popup({tx},{ty})",
-                reason=dec.reason,
-                timings_ms={"decide_ms": dec.decide_ms},
-                metadata=self._decision_trace_meta(
-                    dec, frame_ref=step_frame_ref, extra={"tap_px": [tx, ty], "no_effect": popup_no_effect}
-                ),
-            )
-
-        # 5. Spatial movement via S1-B (WaypointWalkController with polyline & wall-slide)
-        if dec.kind == "walk_polyline" and dec.waypoints:
-            wp_status, wp_reason, wp_meta = await self._run_waypoint_leg(
-                dec.waypoints,
-                reason=dec.reason or self.task.objective[:60],
+        if self._skill == "walk_to_target":
+            return await self._step_walk(
+                step_index,
+                frame.bgr,
+                step_frame_ref,
                 tracer=tracer,
                 parent_span_id=parent_span_id,
                 cancel=cancel,
             )
-            traveled = float(wp_meta.get("traveled_px", 0.0))
-            net_leg_px = math.hypot(
-                float(wp_meta.get("dx_px", 0.0)), float(wp_meta.get("dy_px", 0.0))
-            )
-            intended_dir = str(dec.metadata.get("direction") or "")
-
-            if wp_meta.get("popup"):
-                # S1-B hit a reward/dialogue popup mid-walk -> hand right back to S1-A to dismiss & continue!
-                self.memory.consecutive_stalls = 0
-                self.memory.last_step_moved = net_leg_px >= 10.0
-                self.memory.record_action(f"walk->popup(net={net_leg_px:.0f}px)")
-                self.memory.last_event_note = (
-                    "Popup appeared mid-walk; dismiss it and then check whether objective is complete."
-                )
-                self._record(step_index, dec, "continue", "walk_popup_inline", wp_reason)
-                return SubLoopStepOutcome(
-                    status="continue",
-                    action="walk_interrupted_by_popup",
-                    reason=wp_reason,
-                    timings_ms={"decide_ms": dec.decide_ms},
-                    metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref, extra=wp_meta),
-                )
-
-            if wp_status == "escalated":
-                # Wall-slide reflex inside S1-B already failed -> block BOTH actual blocked angle AND intended sector
-                blocked_tags: list[str] = []
-                if wp_meta.get("blocked_angle_deg") is not None:
-                    blocked_tags.append(
-                        self.memory.mark_blocked_angle(float(wp_meta["blocked_angle_deg"]))
-                    )
-                if intended_dir and intended_dir not in blocked_tags:
-                    blocked_tags.append(self.memory.mark_blocked_direction(intended_dir))
-                blk_label = "+".join(blocked_tags) if blocked_tags else "unknown"
-
-                self.memory.last_step_moved = False
-                self.memory.consecutive_stalls += 1
-                self.memory.record_action(f"walk_blocked({blk_label}, net={net_leg_px:.0f}px)")
-                # If walking keeps yielding near-zero optical-flow displacement (e.g. dark low-texture
-                # exploration grids where clicking a node works instead of joystick), advise switching to tap.
-                if (
-                    self.memory.consecutive_stalls >= 4
-                    and len(self.memory.active_blocked_directions()) >= 3
-                    and "tap_target" in self.task.allowed_actions()
-                ):
-                    self.memory.disable_action("walk_to_target", ttl_steps=4)
-                    self.memory.disable_action("explore_direction", ttl_steps=4)
-                    self.memory.last_event_note = (
-                        "Joystick movement produced almost zero displacement across multiple directions "
-                        "(low-texture map or click-to-move mode); tap target_box or guide_highlight directly."
-                    )
-                else:
-                    self.memory.last_event_note = (
-                        f"Direction {blk_label} is blocked by an obstacle (net={net_leg_px:.0f}px); "
-                        f"choose a different open direction or doorway."
-                    )
-                if self.memory.consecutive_stalls >= self.task.max_consecutive_stalls:
-                    reason = (
-                        f"tactical_stalled_after_{self.memory.consecutive_stalls}_blocks"
-                        f"(last={wp_reason})"
-                    )
-                    self._record(step_index, dec, "escalate", reason, wp_reason)
-                    return SubLoopStepOutcome(
-                        status="escalate",
-                        action="escalate",
-                        reason=reason,
-                        timings_ms={"decide_ms": dec.decide_ms},
-                        metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref, extra=wp_meta),
-                    )
-                self._record(step_index, dec, "continue", f"reroute_around_{blk_label}", wp_reason)
-                return SubLoopStepOutcome(
-                    status="continue",
-                    action=f"reroute({blk_label})",
-                    reason=wp_reason,
-                    timings_ms={"decide_ms": dec.decide_ms},
-                    metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref, extra=wp_meta),
-                )
-
-            # Successful walk leg: distinguish already-on-target arrival (dwell!) from genuine wall jitter
-            already_at_target = bool(wp_meta.get("already_at_target"))
-            moved_cleanly = net_leg_px >= 10.0 or (traveled >= 18.0 and not frame_unchanged)
-            self.memory.last_step_moved = moved_cleanly or already_at_target
-            if already_at_target:
-                dwell_s = max(1.2, self.task.dwell_seconds)
-                await asyncio.sleep(dwell_s)
-                self.memory.consecutive_stalls = 0
-                self.memory.unexpected_ui_transition = False
-                self.memory.subactions_completed += 1
-                self.memory.record_action(f"dwell_on_target({dec.waypoints[-1]}, {dwell_s:.1f}s)")
-                self.memory.last_event_note = (
-                    f"Avatar is already standing directly on target {dec.waypoints[-1]} and dwelled {dwell_s:.1f}s "
-                    f"to trigger any floor pad/pickup/recruitment; check if objective is now complete."
-                )
-            elif moved_cleanly:
-                self.memory.consecutive_stalls = 0
-                self.memory.unexpected_ui_transition = False
-                self.memory.subactions_completed += 1
-                if self.task.dwell_seconds > 0.0 and dec.metadata.get("source") in ("target_box", "visible_box_override"):
-                    await asyncio.sleep(self.task.dwell_seconds)
-                self.memory.record_action(f"walk({dec.waypoints[-1]}, net={net_leg_px:.0f}px)")
-                self.memory.last_event_note = (
-                    f"Walked net={net_leg_px:.0f}px"
-                    + (
-                        f" and dwelled {self.task.dwell_seconds:.1f}s on pad"
-                        if (self.task.dwell_seconds > 0.0 and dec.metadata.get("source") in ("target_box", "visible_box_override"))
-                        else ""
-                    )
-                    + "; compare start_screen vs screen to verify if objective is done."
-                )
-            else:
-                if intended_dir:
-                    self.memory.mark_blocked_direction(intended_dir)
-                self.memory.consecutive_stalls += 1
-                self.memory.record_action(f"walk_no_progress({intended_dir or dec.waypoints[-1]}, net={net_leg_px:.0f}px)")
-                self.memory.last_event_note = (
-                    f"Walk produced almost no net movement (net={net_leg_px:.0f}px); try a different direction."
-                )
-                if self.memory.consecutive_stalls >= self.task.max_consecutive_stalls:
-                    reason = f"tactical_stalled_no_net_motion(net={net_leg_px:.1f}px)"
-                    self._record(step_index, dec, "escalate", reason, wp_reason)
-                    return SubLoopStepOutcome(
-                        status="escalate",
-                        action="escalate",
-                        reason=reason,
-                        timings_ms={"decide_ms": dec.decide_ms},
-                        metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref, extra=wp_meta),
-                    )
-            self._record(step_index, dec, "continue", dec.reason, wp_reason)
-            return SubLoopStepOutcome(
-                status="continue",
-                action=f"walk_polyline({len(dec.waypoints)}pts)",
-                reason=wp_reason,
-                timings_ms={"decide_ms": dec.decide_ms},
-                metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref, extra=wp_meta),
-            )
-
-        # 6. Discrete UI tap
-        if dec.kind == "tap" and dec.tap_norm is not None:
-            tx, ty = self._norm_to_px(*dec.tap_norm)
-            same_region_tap = (
-                self._last_tap_px is not None
-                and abs(tx - self._last_tap_px[0]) <= 36
-                and abs(ty - self._last_tap_px[1]) <= 36
-            )
-            self._last_tap_px = (tx, ty)
-            await asyncio.to_thread(self.scrcpy_client.tap, tx, ty)
-            self.memory.subactions_completed += 1
-            self.memory.record_action(f"tap({tx},{ty})")
-            await asyncio.sleep(self.task.settle_delay_s)
-            loading_ms = await self._wait_out_loading_screen()
-            # Compare post-tap frame against pre-tap frame to measure whether the tap actually had effect
-            post_frame = self.scrcpy_client.get_latest_frame(copy=True)
-            tap_no_effect = (
-                loading_ms == 0
-                and post_frame is not None
-                and self._frame_mad(frame.bgr, post_frame.bgr) < 5.5
-            )
-            if tap_no_effect or (frame_unchanged and same_region_tap):
-                self.memory.consecutive_stalls += 1
-            else:
-                self.memory.consecutive_stalls = 0
-            disabled_tap = self.memory.record_action_outcome(
-                "tap", had_effect=not tap_no_effect, limit=self.task.same_action_no_effect_limit
-            )
-            self.memory.last_event_note = (
-                f"Tapped ({tx},{ty}); check if completion criteria are satisfied."
-                if not tap_no_effect
-                else (
-                    f"Tap at ({tx},{ty}) had no visual effect repeatedly; tap tutorial highlight or escalate."
-                    if disabled_tap
-                    else f"Tap at ({tx},{ty}) had no visual effect; try another element or tutorial highlight."
-                )
-            )
-            if self.memory.consecutive_stalls >= min(self.task.max_tap_no_effect, self.task.max_consecutive_stalls):
-                # Only escalate on repeated taps if `max_tap_no_effect` is genuinely exceeded
-                reason = f"ui_tap_no_effect_after_{self.memory.consecutive_stalls}_attempts"
-                self._record(step_index, dec, "escalate", reason, f"tap({tx},{ty})")
-                return SubLoopStepOutcome(
-                    status="escalate",
-                    action="escalate",
-                    reason=reason,
-                    timings_ms={"decide_ms": dec.decide_ms, "loading_ms": loading_ms},
-                    metadata=self._decision_trace_meta(
-                        dec, frame_ref=step_frame_ref, extra={"tap_px": [tx, ty], "no_effect": True}
-                    ),
-                )
-            self._record(step_index, dec, "continue", dec.reason, f"tap({tx},{ty})")
-            return SubLoopStepOutcome(
-                status="continue",
-                action=f"tap({tx},{ty})",
-                reason=dec.reason,
-                timings_ms={"decide_ms": dec.decide_ms, "loading_ms": loading_ms},
-                metadata=self._decision_trace_meta(
-                    dec, frame_ref=step_frame_ref, extra={"tap_px": [tx, ty], "no_effect": tap_no_effect}
-                ),
-            )
-
-        # 7. Scroll list up/down (with fast per-action circuit breaker when screen isn't scrollable)
-        if dec.kind in ("scroll_down", "scroll_up"):
-            detail = await self._scroll(dec.kind)
-            self.memory.record_action(detail)
-            await asyncio.sleep(self.task.settle_delay_s)
-            post_frame = self.scrcpy_client.get_latest_frame(copy=True)
-            scroll_no_effect = (
-                post_frame is not None and self._frame_mad(frame.bgr, post_frame.bgr) < 4.5
-            )
-            if scroll_no_effect or frame_unchanged:
-                self.memory.consecutive_stalls += 1
-            else:
-                self.memory.consecutive_stalls = 0
-            disabled_scroll = self.memory.record_action_outcome(
-                dec.kind, had_effect=not scroll_no_effect, limit=self.task.same_action_no_effect_limit
-            )
-            if disabled_scroll:
-                # Disable BOTH scroll directions when the current screen clearly has no scrollable list
-                self.memory.disable_action("scroll_down", ttl_steps=8)
-                self.memory.disable_action("scroll_up", ttl_steps=8)
-                self.memory.last_event_note = (
-                    "Scrolling produced no visual change (screen is not a scrollable list); "
-                    "try tapping a visible button, dragging, or escalate."
-                )
-                self._record(step_index, dec, "continue", f"{dec.kind}_disabled_no_effect", detail)
-                return SubLoopStepOutcome(
-                    status="continue",
-                    action=detail,
-                    reason=f"{dec.kind}_disabled_no_effect",
-                    timings_ms={"decide_ms": dec.decide_ms},
-                    metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref, extra={"no_effect": True}),
-                )
-            if self.memory.consecutive_stalls >= self.task.max_consecutive_stalls:
-                reason = f"scroll_stalled_after_{self.memory.consecutive_stalls}_attempts"
-                self._record(step_index, dec, "escalate", reason, detail)
-                return SubLoopStepOutcome(
-                    status="escalate",
-                    action="escalate",
-                    reason=reason,
-                    timings_ms={"decide_ms": dec.decide_ms},
-                    metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref),
-                )
-            self._record(step_index, dec, "continue", dec.reason, detail)
-            return SubLoopStepOutcome(
-                status="continue",
-                action=detail,
-                reason=dec.reason,
-                timings_ms={"decide_ms": dec.decide_ms},
-                metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref),
-            )
-
-        # 7a. Screen drag / camera pan (any compass direction)
-        if dec.kind == "drag":
-            drag_dir = str(dec.metadata.get("drag_direction") or "move_E")
-            detail = await self._drag_viewport(drag_dir)
-            self.memory.record_action(detail)
-            await asyncio.sleep(self.task.settle_delay_s)
-            post_frame = self.scrcpy_client.get_latest_frame(copy=True)
-            no_effect = post_frame is not None and self._frame_mad(frame.bgr, post_frame.bgr) < 4.0
-            if no_effect:
-                self.memory.consecutive_stalls += 1
-                self.memory.last_event_note = f"{detail} produced minimal screen shift; try another drag direction."
-            else:
-                self.memory.consecutive_stalls = 0
-                self.memory.last_event_note = f"Dragged viewport ({detail}); inspect updated screen."
-            self.memory.record_action_outcome(
-                "drag", had_effect=not no_effect, limit=self.task.same_action_no_effect_limit
-            )
-            if self.memory.consecutive_stalls >= self.task.max_consecutive_stalls:
-                reason = f"drag_stalled_after_{self.memory.consecutive_stalls}_attempts"
-                self._record(step_index, dec, "escalate", reason, detail)
-                return SubLoopStepOutcome(
-                    status="escalate",
-                    action="escalate",
-                    reason=reason,
-                    timings_ms={"decide_ms": dec.decide_ms},
-                    metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref),
-                )
-            self._record(step_index, dec, "continue", dec.reason, detail)
-            return SubLoopStepOutcome(
-                status="continue",
-                action=detail,
-                reason=dec.reason,
-                timings_ms={"decide_ms": dec.decide_ms},
-                metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref, extra={"no_effect": no_effect}),
-            )
-
-        # 7b. Safe recovery primitives: close the active panel or send system BACK.
-        #     Includes foreground-package guard so BACK can never exit the target game to launcher/camera.
-        if dec.kind in ("close_panel", "back"):
-            if self.memory.recovery_actions >= self.task.max_recovery_actions:
-                reason = f"recovery_action_cap_reached({self.memory.recovery_actions})"
-                self._record(step_index, dec, "escalate", reason)
-                return SubLoopStepOutcome(
-                    status="escalate",
-                    action="escalate",
-                    reason=reason,
-                    timings_ms={"decide_ms": dec.decide_ms},
-                    metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref),
-                )
-
-            if dec.kind == "back":
-                if self.memory.back_actions >= self.task.max_back_actions:
-                    reason = f"back_action_cap_reached({self.memory.back_actions})"
-                    self._record(step_index, dec, "escalate", reason)
-                    return SubLoopStepOutcome(
-                        status="escalate",
-                        action="escalate",
-                        reason=reason,
-                        timings_ms={"decide_ms": dec.decide_ms},
-                        metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref),
-                    )
-                self.memory.back_actions += 1
-                await asyncio.to_thread(self.scrcpy_client.press_back)
-                detail = "back_key"
-                # Foreground package guard: if BACK backed out of the game, escalate immediately to S2
-                if self.task.app_package_name and hasattr(self.scrcpy_client, "get_foreground_package"):
-                    await asyncio.sleep(0.35)
-                    fg_pkg = await asyncio.to_thread(self.scrcpy_client.get_foreground_package)
-                    if fg_pkg and fg_pkg != self.task.app_package_name:
-                        reason = f"left_target_app_after_back(fg={fg_pkg})"
-                        self._record(step_index, dec, "escalate", reason, detail)
-                        return SubLoopStepOutcome(
-                            status="escalate",
-                            action="escalate",
-                            reason=reason,
-                            timings_ms={"decide_ms": dec.decide_ms},
-                            metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref, extra={"fg": fg_pkg}),
-                        )
-            else:
-                tx, ty = self._norm_to_px(*(dec.tap_norm or (0.90, 0.12)))
-                await asyncio.to_thread(self.scrcpy_client.tap, tx, ty)
-                detail = f"close_panel({tx},{ty})"
-
-            self.memory.recovery_actions += 1
-            self.memory.record_action(detail)
-            await asyncio.sleep(self.task.settle_delay_s)
-            loading_ms = await self._wait_out_loading_screen()
-
-            post_frame = self.scrcpy_client.get_latest_frame(copy=True)
-            no_effect = (
-                loading_ms == 0
-                and post_frame is not None
-                and self._frame_mad(frame.bgr, post_frame.bgr) < 5.5
-            )
-            if no_effect:
-                self.memory.consecutive_stalls += 1
-                self.memory.last_event_note = (
-                    f"{detail} had no visual effect; try a different close target or escalate."
-                )
-            else:
-                self.memory.consecutive_stalls = 0
-                self.memory.last_event_note = (
-                    f"{detail} changed the screen; re-read it and continue the objective."
-                )
-
-            self._record(step_index, dec, "continue", dec.reason, detail)
-            return SubLoopStepOutcome(
-                status="continue",
-                action=detail,
-                reason=dec.reason,
-                timings_ms={"decide_ms": dec.decide_ms, "loading_ms": loading_ms},
-                metadata=self._decision_trace_meta(
-                    dec,
-                    frame_ref=step_frame_ref,
-                    extra={"no_effect": no_effect, "recovery_actions": self.memory.recovery_actions},
-                ),
-            )
-
-        # 8. Brief wait
-        await asyncio.sleep(max(0.5, self.task.settle_delay_s))
-        self.memory.record_action("wait")
-        self._record(step_index, dec, "continue", dec.reason or "wait")
-        return SubLoopStepOutcome(
-            status="continue",
-            action="wait",
-            reason=dec.reason or "waiting",
-            timings_ms={"decide_ms": dec.decide_ms},
-            metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref),
-        )
+        if self._skill == "clear_popups":
+            return await self._step_clear_popups(step_index, frame.bgr, step_frame_ref)
+        if self._skill == "scroll_and_tap":
+            return await self._step_scroll_and_tap(step_index, frame.bgr, step_frame_ref)
+        return await self._step_wait_and_collect(step_index, frame.bgr, step_frame_ref)

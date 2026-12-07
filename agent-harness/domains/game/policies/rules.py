@@ -32,13 +32,15 @@ def game_high_risk_permission_rule(
     """
     if tool.name not in (
         "click",
+        "tap_ui",
+        "atomic_tap",
         "run_visual_controller",
         "delegate_task",
     ):
         return None
 
     # Check explicit target label / objective strings
-    for key in ("target_id", "objective", "instructions", "goal", "target_description"):
+    for key in ("target_id", "objective", "instructions", "goal", "target_description", "reason"):
         val = str(arguments.get(key, "")).lower()
         for kw in HIGH_RISK_KEYWORDS:
             if kw in val:

@@ -122,6 +122,8 @@ def create_live_autonomous_game_domain(
                 scrcpy_client=scrcpy_client,
                 blob_store=blob_store,
                 sash_manager=sash,
+                jev_client=jev_client,
+                profile=active_profile,
             )
         )
 

@@ -10,6 +10,7 @@ from domains.game.controller.jev_client import JevDecisionClient
 from domains.game.controller.tactical_controller import TacticalController
 from domains.game.controller.tactical_policy import (
     JevTacticalPolicy,
+    SkillKind,
     TacticalPolicy,
     TacticalTaskSpec,
     encode_frame_jpeg,
@@ -121,12 +122,22 @@ class DelegateTaskArgs(BaseModel):
         default="all",
         description="Whether ALL completion_checks must hold ('all') or at least one ('any').",
     )
+    skill: SkillKind | None = Field(
+        default=None,
+        description=(
+            "Optional deterministic System One skill loop: "
+            "'walk_to_target' (25 Hz joystick + visual-servo box locking + 2-strike obstacle recovery + dwell), "
+            "'clear_popups' (dismiss all consecutive dialogue/reward popups until clear), "
+            "'scroll_and_tap' (scroll list until target appears and tap it), "
+            "'wait_and_collect' (wait out combat/animation until condition holds, claiming inline victory popups). "
+            "If omitted, inferred automatically from `mode` and `objective`."
+        ),
+    )
     mode: Literal["auto", "spatial", "ui"] = Field(
         default="auto",
         description=(
-            "'auto' (default, handles mixed movement + UI + popups), "
-            "'spatial' (joystick walking, pickup sweeps, corridor exploration), or "
-            "'ui' (menus, buttons, list scrolling, popups, scene transitions)."
+            "Legacy hint used only when `skill` is omitted: 'spatial' -> walk_to_target, "
+            "'ui' -> clear_popups/scroll_and_tap, 'auto' -> inferred from objective."
         ),
     )
     hint: str = Field(
@@ -171,7 +182,13 @@ class DelegateTaskArgs(BaseModel):
 class AtomicTapArgs(BaseModel):
     x_norm: float = Field(ge=0.0, le=1.0, description="Normalized X coordinate (0.0=left, 1.0=right)")
     y_norm: float = Field(ge=0.0, le=1.0, description="Normalized Y coordinate (0.0=top, 1.0=bottom)")
-    reason: str = Field(default="fallback direct tap")
+    reason: str = Field(default="direct UI tap")
+    settle_seconds: float = Field(
+        default=0.75,
+        ge=0.15,
+        le=4.0,
+        description="Wait briefly after tapping (loading screens are automatically waited out up to 4.5s).",
+    )
 
 
 class AtomicSwipeArgs(BaseModel):
@@ -332,6 +349,7 @@ def build_delegate_task_tool(
             completion_criteria=args.completion_criteria,
             completion_checks=list(args.completion_checks),
             completion_mode=args.completion_mode,
+            skill=args.skill,
             mode=args.mode,
             hint=args.hint,
             waypoints=[(float(x), float(y)) for x, y in args.waypoints],
@@ -466,32 +484,110 @@ def build_delegate_task_tool(
     )
 
 
+def _is_dark_loading(bgr: Any) -> bool:
+    h, _ = bgr.shape[:2]
+    top = bgr[: int(h * 0.25), :]
+    bot = bgr[int(h * 0.75) :, :]
+    return float(0.5 * (top.mean() + bot.mean())) < 14.0 and float(bgr.mean()) < 26.0
+
+
+async def _wait_out_loading(scrcpy_client: ScrcpyClient, *, max_wait_s: float = 4.5) -> int:
+    import time
+
+    t0 = time.monotonic()
+    deadline = t0 + max_wait_s
+    saw_loading = False
+    while time.monotonic() < deadline:
+        frame = scrcpy_client.get_latest_frame(copy=False)
+        if frame is None:
+            await asyncio.sleep(0.15)
+            continue
+        if _is_dark_loading(frame.bgr):
+            saw_loading = True
+            await asyncio.sleep(0.25)
+            continue
+        if saw_loading:
+            await asyncio.sleep(0.35)
+            break
+        break
+    return int((time.monotonic() - t0) * 1000) if saw_loading else 0
+
+
 def build_atomic_fallback_tools(
     *,
     scrcpy_client: ScrcpyClient,
     blob_store: BlobStore,
     sash_manager: SashMemoryManager | None = None,
+    jev_client: JevDecisionClient | None = None,
+    profile: GameProfile | None = None,
 ) -> list[ToolSpec]:
-    """Escape-hatch atomic touch tools for edge cases when System One escalates."""
+    """
+    First-class single-step UI / swipe / wait tools for System Two (`tap_ui` + `atomic_tap` alias).
+
+    `tap_ui` automatically waits out dark scene-transition loading screens, probes the updated
+    scene via Jev, and promotes SASH scene-change milestones so System Two never wastes a turn
+    calling `atomic_wait` after tapping a door/battle/settlement button.
+    """
+    active_profile = profile or load_game_profile()
+    probe_questions = active_profile.scene_probe_questions()
 
     async def handle_tap(args: BaseModel, ctx: ToolContext) -> ToolResult:
         assert isinstance(args, AtomicTapArgs)
         x = int(round(args.x_norm * scrcpy_client.screen_width))
         y = int(round(args.y_norm * scrcpy_client.screen_height))
         await asyncio.to_thread(scrcpy_client.tap, x, y)
-        await asyncio.sleep(0.65)
-        ref, jpg = _capture_snapshot_to_blob(scrcpy_client, blob_store)
-        warn = (
-            sash_manager.record_turn_feedback(
+        await asyncio.sleep(args.settle_seconds)
+        loading_ms = await _wait_out_loading(scrcpy_client)
+        ref, jpg = _capture_snapshot_to_blob(
+            scrcpy_client,
+            blob_store,
+            avatar_center_norm=active_profile.joystick.avatar_center_norm,
+        )
+
+        scene = "unknown"
+        if jpg is not None and jev_client is not None and probe_questions:
+            try:
+                probs, _ = await jev_client.check_state(
+                    image_bytes=jpg, questions=probe_questions, image_format="jpg"
+                )
+                scene = active_profile.classify_scene(probs)
+            except Exception:
+                pass
+
+        warn = ""
+        if sash_manager is not None:
+            warn = sash_manager.record_turn_feedback(
                 ctx.session_state,
                 action_signature=f"tap:{round(args.x_norm, 2)}:{round(args.y_norm, 2)}",
                 frame_bytes=jpg,
             )
-            if sash_manager is not None
-            else ""
+            ws = sash_manager.get_state(ctx.session_state)
+            prev_scene = ws.current_scene
+            eff_scene = scene if scene != "unknown" else prev_scene
+            ws.current_scene = eff_scene
+            if ref is not None and scene != "unknown" and scene != prev_scene:
+                sash_manager.promote_milestone(
+                    ctx.session_state,
+                    stage=f"tap_ui:{args.reason[:32]}",
+                    scene=eff_scene,
+                    trigger="scene_change",
+                    summary=f"tap_ui({args.x_norm:.2f},{args.y_norm:.2f}) transitioned {prev_scene} -> {eff_scene}",
+                    screenshot_ref=ref,
+                    current_event_count=int(ctx.session_state.get("event_count", 0)),
+                    sawtooth_reset=True,
+                )
+
+        load_note = f", waited_loading={loading_ms}ms" if loading_ms else ""
+        scene_note = f", scene={scene}" if scene != "unknown" else ""
+        out = f"Tapped ({x},{y}) [{args.reason}]{load_note}{scene_note}." + (
+            f"\n[GUARDRAIL] {warn}" if warn else ""
         )
-        out = f"Atomic tap at ({x},{y}) [{args.reason}]." + (f"\n[GUARDRAIL] {warn}" if warn else "")
-        return ToolResult(ok=True, output=out, data={"x": x, "y": y}, image_refs=[ref] if ref else [])
+        return ToolResult(
+            ok=True,
+            output=out,
+            data={"x": x, "y": y, "loading_ms": loading_ms, "scene": scene},
+            image_refs=[ref] if ref else [],
+        )
 
     async def handle_swipe(args: BaseModel, ctx: ToolContext) -> ToolResult:
         assert isinstance(args, AtomicSwipeArgs)
@@ -500,7 +596,11 @@ def build_atomic_fallback_tools(
         x2, y2 = int(round(args.x2_norm * w)), int(round(args.y2_norm * h))
         await asyncio.to_thread(scrcpy_client.swipe, x1, y1, x2, y2, duration_ms=args.duration_ms, steps=12)
         await asyncio.sleep(0.65)
-        ref, jpg = _capture_snapshot_to_blob(scrcpy_client, blob_store)
+        ref, jpg = _capture_snapshot_to_blob(
+            scrcpy_client,
+            blob_store,
+            avatar_center_norm=active_profile.joystick.avatar_center_norm,
+        )
         warn = (
             sash_manager.record_turn_feedback(
                 ctx.session_state,
@@ -518,7 +618,11 @@ def build_atomic_fallback_tools(
     async def handle_wait(args: BaseModel, ctx: ToolContext) -> ToolResult:
         assert isinstance(args, AtomicWaitArgs)
         await asyncio.sleep(args.seconds)
-        ref, _ = _capture_snapshot_to_blob(scrcpy_client, blob_store)
+        ref, _ = _capture_snapshot_to_blob(
+            scrcpy_client,
+            blob_store,
+            avatar_center_norm=active_profile.joystick.avatar_center_norm,
+        )
         return ToolResult(
             ok=True,
             output=f"Waited {args.seconds:.1f}s ({args.reason}).",
@@ -527,17 +631,31 @@ def build_atomic_fallback_tools(
 
     return [
         ToolSpec(
-            name="atomic_tap",
-            description="Fallback escape-hatch: tap a normalized screen coordinate (x_norm, y_norm in [0,1]). Prefer delegate_task first.",
+            name="tap_ui",
+            description=(
+                "First-class single-step UI tap at normalized screen coordinates (x_norm, y_norm in [0,1]). "
+                "USE THIS DIRECTLY whenever a button, icon, building bubble, quest banner, or close X is "
+                "clearly visible on screen and tapping it opens a new panel or switches scenes (0.7s, "
+                "automatically waits out dark loading screens and refreshes scene classification)."
+            ),
             args_model=AtomicTapArgs,
             handler=handle_tap,
             risk_level="guarded",
-            timeout_s=15.0,
-            tags=["game", "atomic"],
+            timeout_s=20.0,
+            tags=["game", "ui", "tap"],
+        ),
+        ToolSpec(
+            name="atomic_tap",
+            description="Alias for `tap_ui`: single-step normalized coordinate tap with loading-screen auto-wait.",
+            args_model=AtomicTapArgs,
+            handler=handle_tap,
+            risk_level="guarded",
+            timeout_s=20.0,
+            tags=["game", "atomic", "tap"],
         ),
         ToolSpec(
             name="atomic_swipe",
-            description="Fallback escape-hatch: swipe between normalized coordinates. Prefer delegate_task first.",
+            description="Drag/swipe between two normalized screen coordinates (map pan, list scroll, or launcher gesture).",
             args_model=AtomicSwipeArgs,
             handler=handle_swipe,
             risk_level="guarded",
@@ -546,7 +664,7 @@ def build_atomic_fallback_tools(
         ),
         ToolSpec(
             name="atomic_wait",
-            description="Wait for a loading screen or animation, then return a fresh screenshot.",
+            description="Wait for an animation or countdown, then return a fresh screenshot.",
             args_model=AtomicWaitArgs,
             handler=handle_wait,
             risk_level="safe",

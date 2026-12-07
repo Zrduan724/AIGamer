@@ -64,6 +64,23 @@ class _FakeJev:
         self.scene_idx += 1
         return self.scene_seq[idx], 120
 
+    async def check_popup(self, **_: Any) -> dict[str, Any]:
+        return {"blocking_prob": 0.02, "close_box": None, "decide_ms": 80}
+
+    async def locate_box(self, **_: Any) -> dict[str, Any]:
+        return {
+            "visible_prob": 0.1,
+            "risky_prob": 0.0,
+            "target_box": JevBox(left=0.46, top=0.45, right=0.54, bottom=0.53, confidence=0.88),
+            "decide_ms": 80,
+        }
+
+    async def check_condition(self, **_: Any) -> dict[str, Any]:
+        return {"prob": 0.94, "decide_ms": 80}
+
+    async def pick_open_direction(self, **_: Any) -> dict[str, Any]:
+        return {"direction": "move_S", "confidence": 0.85, "probabilities": {"move_S": 0.85}, "decide_ms": 80}
+
     async def decide_tactical(self, **_: Any) -> JevTacticalOutput:
         return JevTacticalOutput(
             action="done",

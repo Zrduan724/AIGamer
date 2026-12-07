@@ -1,64 +1,80 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
 
-from core.budget import CancellationToken
+from core.budget import Budget, CancellationToken
 from core.events import EventTracer
 from core.subloop import run_subloop
-from domains.game.controller.jev_client import JevBox, JevTacticalOutput
+from domains.game.controller.jev_client import JevBox, JevDecisionClient
 from domains.game.controller.tactical_controller import TacticalController
 from domains.game.controller.tactical_policy import (
-    JevTacticalPolicy,
+    BoxLocateReading,
+    ConditionCheckReading,
+    JevVisualSensor,
     LocalTaskMemory,
-    TacticalDecision,
-    TacticalPolicy,
+    OpenDirectionReading,
+    PopupCheckReading,
     TacticalTaskSpec,
 )
+from domains.game.domain import create_live_autonomous_game_domain
 from domains.game.env.scrcpy_driver import ScrcpyFrame
+from domains.game.memory.sash_memory import SashMemoryManager
+from storage.blob_store import BlobStore
+from tools.registry import ToolRegistry
+from tools.runtime import ToolRuntime
+from models.base import ToolCallRequest
 
 
-class _FakeScrcpy:
-    """Simulated scrcpy supporting textured scrolling, dimmed popup frames, and touch recording."""
+def _textured_frame() -> np.ndarray:
+    rng = np.random.default_rng(19)
+    base = np.full((1080, 496, 3), 110, dtype=np.uint8)
+    for _ in range(280):
+        cv2.circle(
+            base,
+            (int(rng.integers(30, 466)), int(rng.integers(120, 960))),
+            int(rng.integers(6, 16)),
+            tuple(int(c) for c in rng.integers(50, 230, size=3)),
+            -1,
+        )
+    return base
 
-    def __init__(self, *, shift_per_read: tuple[int, int] = (-25, 0), popup_on_reads: set[int] | None = None) -> None:
+
+class _SimScrcpy:
+    def __init__(
+        self,
+        *,
+        shift_per_read: tuple[int, int] = (-26, 0),
+        popup_on_reads: set[int] | None = None,
+        dark_until_read: int = 0,
+    ) -> None:
         self.screen_width = 496
         self.screen_height = 1080
         self.shift_per_read = shift_per_read
         self.popup_on_reads = popup_on_reads or set()
+        self.dark_until_read = dark_until_read
         self.taps: list[tuple[int, int]] = []
         self.swipes: list[tuple[int, int, int, int]] = []
         self.touches: list[tuple[int, int, int]] = []
         self._reads = 0
-
-        rng = np.random.default_rng(19)
-        base = np.full((1080, 496, 3), 110, dtype=np.uint8)
-        for _ in range(280):
-            x = int(rng.integers(30, 466))
-            y = int(rng.integers(120, 960))
-            r = int(rng.integers(6, 16))
-            col = tuple(int(c) for c in rng.integers(50, 230, size=3))
-            cv2.circle(base, (x, y), r, col, -1)
-        self._base = base
+        self._base = _textured_frame()
 
     def get_latest_frame(self, *, copy: bool = True) -> ScrcpyFrame:
         self._reads += 1
+        if self._reads <= self.dark_until_read:
+            bgr = np.zeros((1080, 496, 3), dtype=np.uint8)
+            return ScrcpyFrame(bgr=bgr, width=496, height=1080, timestamp=0.0, frame_index=self._reads)
         if self._reads in self.popup_on_reads:
             bgr = np.full((1080, 496, 3), 18, dtype=np.uint8)
             return ScrcpyFrame(bgr=bgr, width=496, height=1080, timestamp=0.0, frame_index=self._reads)
         sx = self.shift_per_read[0] * self._reads
         sy = self.shift_per_read[1] * self._reads
         shifted = np.roll(np.roll(self._base, sx, axis=1), sy, axis=0)
-        return ScrcpyFrame(
-            bgr=shifted.copy() if copy else shifted,
-            width=496,
-            height=1080,
-            timestamp=0.0,
-            frame_index=self._reads,
-        )
+        return ScrcpyFrame(bgr=shifted.copy() if copy else shifted, width=496, height=1080, timestamp=0.0, frame_index=self._reads)
 
     def tap(self, x: int, y: int, **_: Any) -> None:
         self.taps.append((x, y))
@@ -70,207 +86,79 @@ class _FakeScrcpy:
         self.touches.append((action, x, y))
 
 
-class _ScriptedJevClient:
-    def __init__(self, outputs: list[JevTacticalOutput]) -> None:
-        self.outputs = outputs
-        self.calls: list[dict[str, Any]] = []
+class _ScriptedSensor:
+    name = "scripted_sensor"
 
-    async def decide_tactical(self, **kwargs: Any) -> JevTacticalOutput:
-        self.calls.append(kwargs)
-        idx = min(len(self.calls) - 1, len(self.outputs) - 1)
-        return self.outputs[idx]
+    def __init__(
+        self,
+        *,
+        boxes: list[BoxLocateReading] | None = None,
+        popups: list[PopupCheckReading] | None = None,
+        conditions: list[ConditionCheckReading] | None = None,
+        directions: list[OpenDirectionReading] | None = None,
+    ) -> None:
+        self._boxes = boxes or [BoxLocateReading(False, 0.1, None, None, 0.0, 0.0, 50)]
+        self._popups = popups or [PopupCheckReading(False, 0.02, None, 0.0, 40)]
+        self._conditions = conditions or [ConditionCheckReading(False, 0.1, 40)]
+        self._directions = directions or [OpenDirectionReading("move_E", 0.85, {"move_E": 0.85}, 40)]
+        self.box_calls = 0
+        self.popup_calls = 0
+        self.cond_calls = 0
+        self.dir_calls = 0
 
+    async def locate_box(self, *_: Any, **__: Any) -> BoxLocateReading:
+        idx = min(self.box_calls, len(self._boxes) - 1)
+        self.box_calls += 1
+        return self._boxes[idx]
 
-def test_tactical_controller_collects_walk_dismisses_inline_popup_and_finishes() -> None:
-    """
-    End-to-end S1-A + S1-B loop:
-      Step 1: Jev sees coin pile -> walk_polyline -> S1-B walks and gets interrupted by dimmed popup
-      Step 2: S1-A sees popup -> dismiss_popup inline (no S2 interruption!)
-      Step 3: Jev sees next coin pile -> walk_polyline completes cleanly
-      Step 4: Jev verifies goal_completed_prob=0.92 -> returns success to System Two
-    """
-    # Read 1: TacticalController step 1 frame
-    # Read 2: Waypoint start_motion baseline
-    # Read 3: Waypoint tick 1 -> dimmed popup interrupt!
-    scrcpy = _FakeScrcpy(shift_per_read=(-26, 0), popup_on_reads={3})
-    jev = _ScriptedJevClient(
-        [
-            JevTacticalOutput(
-                action="walk_to_target",
-                action_confidence=0.90,
-                target_visible_prob=0.92,
-                goal_completed_prob=0.10,
-                popup_blocking_prob=0.05,
-                target_box=JevBox(left=0.62, top=0.46, right=0.72, bottom=0.54, confidence=0.88),
-                decide_ms=120,
-            ),
-            JevTacticalOutput(
-                action="dismiss_popup",
-                action_confidence=0.94,
-                popup_blocking_prob=0.95,
-                goal_completed_prob=0.12,
-                popup_close_box=JevBox(left=0.42, top=0.80, right=0.58, bottom=0.90, confidence=0.90),
-                decide_ms=110,
-            ),
-            JevTacticalOutput(
-                action="walk_to_target",
-                action_confidence=0.91,
-                target_visible_prob=0.90,
-                goal_completed_prob=0.20,
-                popup_blocking_prob=0.04,
-                target_box=JevBox(left=0.60, top=0.47, right=0.68, bottom=0.53, confidence=0.86),
-                decide_ms=115,
-            ),
-            JevTacticalOutput(
-                action="done",
-                action_confidence=0.95,
-                goal_completed_prob=0.93,
-                target_visible_prob=0.08,
-                popup_blocking_prob=0.03,
-                decide_ms=105,
-            ),
-        ]
-    )
+    async def check_popup(self, *_: Any, **__: Any) -> PopupCheckReading:
+        idx = min(self.popup_calls, len(self._popups) - 1)
+        self.popup_calls += 1
+        return self._popups[idx]
 
-    policy = JevTacticalPolicy(jev)  # type: ignore[arg-type]
-    task = TacticalTaskSpec(
-        objective="Collect all visible copper coin stacks in clinic",
-        target_description="stacked brown copper coins on floor",
-        completion_criteria="No copper coin piles remain visible on the floor",
-        settle_delay_s=0.02,
-    )
-    ctrl = TacticalController(
-        scrcpy_client=scrcpy,  # type: ignore[arg-type]
-        policy=policy,
-        task=task,
-        waypoint_tick_ms=12,
-    )
+    async def check_condition(self, *_: Any, **__: Any) -> ConditionCheckReading:
+        idx = min(self.cond_calls, len(self._conditions) - 1)
+        self.cond_calls += 1
+        return self._conditions[idx]
 
-    res = asyncio.run(
-        run_subloop(
-            ctrl,
-            tracer=EventTracer(),
-            parent_span_id=None,
-            cancel=CancellationToken(),
-            max_steps=10,
-            timeout_seconds=10.0,
-        )
-    )
-    assert res.status == "success"
-    assert ctrl.memory.popups_dismissed == 1
-    assert ctrl.memory.subactions_completed >= 1
-    assert len(scrcpy.taps) == 1  # Popup dismissed inline without waking System Two
+    async def pick_open_direction(self, *_: Any, **__: Any) -> OpenDirectionReading:
+        idx = min(self.dir_calls, len(self._directions) - 1)
+        self.dir_calls += 1
+        return self._directions[idx]
 
 
-def test_jev_policy_proactively_overrides_low_confidence_escalate_with_unblocked_explore() -> None:
-    jev = _ScriptedJevClient(
-        [
-            JevTacticalOutput(
-                action="escalate",
-                action_confidence=0.45,  # below proactive threshold 0.78
-                explore_direction="move_E",
-                explore_direction_confidence=0.62,
-                explore_direction_probabilities={"move_E": 0.62, "move_S": 0.28},
-                target_visible_prob=0.10,
-                goal_completed_prob=0.05,
-                popup_blocking_prob=0.02,
-                decide_ms=95,
-            )
-        ]
-    )
-    policy = JevTacticalPolicy(jev)  # type: ignore[arg-type]
-    task = TacticalTaskSpec(
-        objective="Find recruitment board",
-        target_description="wooden recruitment board",
-        completion_criteria="Standing near recruitment board",
-        mode="spatial",
-    )
-    mem = LocalTaskMemory(steps_taken=2)
-    mem.blocked_directions["move_E"] = 6  # move_E recently blocked -> must pick move_S instead!
-
-    frame = np.full((1080, 496, 3), 100, dtype=np.uint8)
-    dec = asyncio.run(policy.decide(frame, task, mem))
-    assert dec.kind == "walk_polyline"
-    assert dec.metadata.get("direction") == "move_S"
-
-
-def test_tactical_controller_accepts_any_custom_pluggable_policy() -> None:
-    """Verify Option C extensibility: a custom (e.g. Fast VLM) TacticalPolicy plugs in cleanly."""
-
-    class _CustomFastPolicy:
-        name = "mock_fast_vlm_policy"
-
-        def __init__(self) -> None:
-            self.calls = 0
-
-        async def decide(
-            self, frame_bgr: np.ndarray, task: TacticalTaskSpec, memory: LocalTaskMemory
-        ) -> TacticalDecision:
-            self.calls += 1
-            if self.calls == 1:
-                return TacticalDecision(kind="tap", tap_norm=(0.50, 0.50), confidence=0.95, reason="tap_icon")
-            return TacticalDecision(kind="done", confidence=0.98, goal_completed_prob=0.98, reason="opened")
-
-    custom = _CustomFastPolicy()
-    assert isinstance(custom, TacticalPolicy)
-
-    scrcpy = _FakeScrcpy(shift_per_read=(0, 0))
-    ctrl = TacticalController(
-        scrcpy_client=scrcpy,  # type: ignore[arg-type]
-        policy=custom,
-        task=TacticalTaskSpec(
-            objective="Open clinic",
-            target_description="medical bubble",
-            completion_criteria="Clinic open",
-            mode="ui",
-            settle_delay_s=0.01,
-        ),
-    )
-    res = asyncio.run(
-        run_subloop(
-            ctrl,
-            tracer=EventTracer(),
-            parent_span_id=None,
-            cancel=CancellationToken(),
-            max_steps=6,
-            timeout_seconds=5.0,
-        )
-    )
-    assert res.status == "success"
-    assert len(scrcpy.taps) == 1
-    assert ctrl.telemetry[0].policy == "mock_fast_vlm_policy"
-
-
-def test_tactical_controller_escalates_on_persistent_obstacle_blocks() -> None:
-    """When every direction stays blocked past max_consecutive_stalls, S1 cleanly escalates to S2."""
-    scrcpy = _FakeScrcpy(shift_per_read=(0, 0))  # completely frozen canvas -> always blocked
-    jev = _ScriptedJevClient(
-        [
-            JevTacticalOutput(
-                action="walk_to_target",
-                action_confidence=0.88,
-                target_visible_prob=0.90,
-                goal_completed_prob=0.05,
-                popup_blocking_prob=0.02,
-                target_box=JevBox(left=0.76, top=0.46, right=0.84, bottom=0.54, confidence=0.85),
-                decide_ms=80,
-            )
-        ]
+# --------------------------------------------------------------------------- #
+# 1. Skill 1: walk_to_target (visual servo + inline popup + 2-strike + click-to-move)
+# --------------------------------------------------------------------------- #
+def test_walk_skill_visual_servos_handles_inline_popup_and_dual_gate_arrives() -> None:
+    scrcpy = _SimScrcpy(shift_per_read=(-26, 0), popup_on_reads={3})
+    sensor = _ScriptedSensor(
+        popups=[
+            PopupCheckReading(False, 0.03, None, 0.0, 40),
+            PopupCheckReading(True, 0.96, (0.50, 0.86), 0.90, 40),  # step 2 catches dimmed popup
+            PopupCheckReading(False, 0.04, None, 0.0, 40),
+        ],
+        boxes=[
+            # Step 1: coin pile visible to the East (0.68, 0.50)
+            BoxLocateReading(True, 0.92, (0.62, 0.46, 0.74, 0.54), (0.68, 0.50), 0.88, 0.01, 50),
+            # Step 3: avatar arrived right next to target (dist < 42px)
+            BoxLocateReading(True, 0.95, (0.48, 0.48, 0.54, 0.52), (0.51, 0.50), 0.91, 0.01, 50),
+        ],
+        conditions=[ConditionCheckReading(True, 0.92, 45)],
     )
     task = TacticalTaskSpec(
-        objective="Walk through locked gate",
-        target_description="chest behind gate",
-        completion_criteria="Reached chest",
-        mode="spatial",
-        max_consecutive_stalls=2,
+        objective="Collect copper coins",
+        target_description="copper coins",
+        completion_criteria="coins collected",
+        skill="walk_to_target",
         settle_delay_s=0.01,
     )
     ctrl = TacticalController(
         scrcpy_client=scrcpy,  # type: ignore[arg-type]
-        policy=JevTacticalPolicy(jev),  # type: ignore[arg-type]
+        policy=sensor,
         task=task,
         waypoint_tick_ms=10,
-        max_waypoint_ticks=18,
+        max_waypoint_ticks=15,
     )
     res = asyncio.run(
         run_subloop(
@@ -282,249 +170,36 @@ def test_tactical_controller_escalates_on_persistent_obstacle_blocks() -> None:
             timeout_seconds=10.0,
         )
     )
-    assert res.status == "escalated"
-    assert "stalled" in res.reason
-    assert len(ctrl.memory.active_blocked_directions()) >= 1
-
-
-def test_dark_loading_screen_detector() -> None:
-    dark = np.zeros((1080, 496, 3), dtype=np.uint8)
-    bright = np.full((1080, 496, 3), 120, dtype=np.uint8)
-    assert TacticalController._is_dark_loading_screen(dark) is True
-    assert TacticalController._is_dark_loading_screen(bright) is False
-
-
-def test_jev_policy_splits_clean_compass_and_start_frames() -> None:
-    """Verify Jev receives separate clean screen, start_screen (step>1), and compass_screen centered on avatar."""
-    jev = _ScriptedJevClient(
-        [
-            JevTacticalOutput(
-                action="explore_direction",
-                action_confidence=0.80,
-                explore_direction="move_N",
-                explore_direction_confidence=0.85,
-                explore_direction_probabilities={"move_N": 0.85},
-                decide_ms=90,
-            ),
-            JevTacticalOutput(
-                action="done",
-                action_confidence=0.92,
-                goal_completed_prob=0.95,
-                decide_ms=85,
-            ),
-        ]
-    )
-    policy = JevTacticalPolicy(jev)  # type: ignore[arg-type]
-    task = TacticalTaskSpec(
-        objective="Walk to coins",
-        target_description="copper coins at (0.65, 0.40)",
-        completion_criteria="Coins disappeared compared to start",
-        mode="spatial",
-        hint="Walk north to (0.65, 0.40)",
-        avatar_center_norm=(0.80, 0.50),
-    )
-    frame = np.full((1080, 496, 3), 110, dtype=np.uint8)
-    mem = LocalTaskMemory(steps_taken=1, start_frame_jpeg=b"\xff\xd8start_bytes")
-
-    # Step 1: compass_image is separate from clean image_bytes; start_image omitted on step 1
-    asyncio.run(policy.decide(frame, task, mem))
-    c1 = jev.calls[0]
-    assert c1["compass_image"] is not None
-    assert c1["compass_image"][0] != c1["image_bytes"]
-    assert c1["start_image"] is None
-
-    # Step 2: start_image is now provided for before/after delta verification
-    mem.steps_taken = 2
-    asyncio.run(policy.decide(frame, task, mem))
-    c2 = jev.calls[1]
-    assert c2["start_image"] == (b"\xff\xd8start_bytes", "jpg")
-    assert c2["compass_image"] is not None
-
-
-def test_tactical_controller_blocks_intended_explore_direction_on_wall_hit() -> None:
-    """When move_SW hits a wall whose optical-flow angle rounds to move_S, BOTH move_S and move_SW are blocked."""
-    scrcpy = _FakeScrcpy(shift_per_read=(0, 0))
-    jev = _ScriptedJevClient(
-        [
-            JevTacticalOutput(
-                action="explore_direction",
-                action_confidence=0.85,
-                explore_direction="move_SW",
-                explore_direction_confidence=0.88,
-                explore_direction_probabilities={"move_SW": 0.88, "move_W": 0.12},
-                decide_ms=70,
-            )
-        ]
-    )
-    task = TacticalTaskSpec(
-        objective="Reach recruitment board",
-        target_description="recruitment board",
-        completion_criteria="Standing at board",
-        mode="spatial",
-        max_consecutive_stalls=3,
-        settle_delay_s=0.01,
-    )
-    ctrl = TacticalController(
-        scrcpy_client=scrcpy,  # type: ignore[arg-type]
-        policy=JevTacticalPolicy(jev),  # type: ignore[arg-type]
-        task=task,
-        waypoint_tick_ms=10,
-        max_waypoint_ticks=18,
-    )
-    res = asyncio.run(
-        run_subloop(
-            ctrl,
-            tracer=EventTracer(),
-            parent_span_id=None,
-            cancel=CancellationToken(),
-            max_steps=1,
-            timeout_seconds=5.0,
-        )
-    )
-    assert res.steps == 1
-    assert "move_SW" in ctrl.memory.active_blocked_directions()
-    assert ctrl.memory.last_step_moved is False
-
-
-def test_jev_policy_ui_mode_prioritizes_visible_target_over_popup_blocking() -> None:
-    """In UI mode, an open desired panel (high popup_blocking_prob) must tap the requested target button first."""
-    jev = _ScriptedJevClient(
-        [
-            JevTacticalOutput(
-                action="dismiss_popup",
-                action_confidence=0.78,
-                target_visible_prob=0.82,
-                goal_completed_prob=0.10,
-                popup_blocking_prob=0.94,
-                target_box=JevBox(left=0.68, top=0.52, right=0.86, bottom=0.58, confidence=0.85),
-                popup_close_box=JevBox(left=0.88, top=0.12, right=0.96, bottom=0.18, confidence=0.90),
-                decide_ms=90,
-            )
-        ]
-    )
-    policy = JevTacticalPolicy(jev)  # type: ignore[arg-type]
-    task = TacticalTaskSpec(
-        objective="Tap 前往 button in Star panel",
-        target_description="green 前往 button",
-        completion_criteria="Star panel closed and map focused on target",
-        mode="ui",
-    )
-    frame = np.full((1080, 496, 3), 120, dtype=np.uint8)
-    dec = asyncio.run(policy.decide(frame, task, LocalTaskMemory(steps_taken=1)))
-    assert dec.kind == "tap"
-    assert dec.tap_norm == (0.77, 0.55)
-    assert "jev_ui_target_priority_tap" in dec.reason
-
-
-def test_jev_policy_ui_mode_allows_done_when_desired_modal_opens() -> None:
-    """Opening a requested UI panel raises popup_blocking_prob; act=done after subaction must complete, not dismiss."""
-    jev = _ScriptedJevClient(
-        [
-            JevTacticalOutput(
-                action="done",
-                action_confidence=0.79,
-                target_visible_prob=0.20,
-                goal_completed_prob=0.45,
-                popup_blocking_prob=0.84,
-                popup_close_box=JevBox(left=0.88, top=0.12, right=0.96, bottom=0.18, confidence=0.88),
-                decide_ms=85,
-            )
-        ]
-    )
-    policy = JevTacticalPolicy(jev)  # type: ignore[arg-type]
-    task = TacticalTaskSpec(
-        objective="Open Star panel",
-        target_description="Star icon on left HUD",
-        completion_criteria="Star panel is open",
-        mode="ui",
-    )
-    mem = LocalTaskMemory(steps_taken=2, subactions_completed=1)
-    frame = np.full((1080, 496, 3), 120, dtype=np.uint8)
-    dec = asyncio.run(policy.decide(frame, task, mem))
-    assert dec.kind == "done"
-
-
-def test_tactical_controller_already_at_waypoint_dwells_instead_of_stalling() -> None:
-    """Standing directly on a floor trigger pad (already_at_waypoint) must dwell cleanly without stalling."""
-    scrcpy = _FakeScrcpy(shift_per_read=(0, 0))
-    jev = _ScriptedJevClient(
-        [
-            JevTacticalOutput(
-                action="walk_to_target",
-                action_confidence=0.90,
-                target_visible_prob=0.92,
-                goal_completed_prob=0.15,
-                popup_blocking_prob=0.04,
-                target_box=JevBox(left=0.46, top=0.46, right=0.54, bottom=0.54, confidence=0.90),
-                decide_ms=70,
-            ),
-            JevTacticalOutput(
-                action="done",
-                action_confidence=0.94,
-                goal_completed_prob=0.92,
-                target_visible_prob=0.10,
-                popup_blocking_prob=0.03,
-                decide_ms=65,
-            ),
-        ]
-    )
-    task = TacticalTaskSpec(
-        objective="Stand on recruitment pad to trigger recruitment",
-        target_description="glowing floor pad",
-        completion_criteria="Recruitment panel opened or survivor recruited",
-        mode="spatial",
-        dwell_seconds=0.05,
-        settle_delay_s=0.01,
-    )
-    ctrl = TacticalController(
-        scrcpy_client=scrcpy,  # type: ignore[arg-type]
-        policy=JevTacticalPolicy(jev),  # type: ignore[arg-type]
-        task=task,
-        waypoint_tick_ms=10,
-    )
-    res = asyncio.run(
-        run_subloop(
-            ctrl,
-            tracer=EventTracer(),
-            parent_span_id=None,
-            cancel=CancellationToken(),
-            max_steps=4,
-            timeout_seconds=5.0,
-        )
-    )
     assert res.status == "success"
-    assert ctrl.memory.consecutive_stalls == 0
+    assert ctrl.memory.popups_dismissed == 1
     assert ctrl.memory.subactions_completed >= 1
+    assert len(scrcpy.taps) == 1
+    assert sensor.cond_calls >= 1
 
 
-def test_tactical_controller_resets_offcenter_avatar_norm_after_walking() -> None:
-    """After walking >= 60px from a map corner, off-center avatar_center_norm resets to (0.50, 0.50)."""
-    scrcpy = _FakeScrcpy(shift_per_read=(25, 0))  # walking West -> background shifts East (+x)
-    jev = _ScriptedJevClient(
-        [
-            JevTacticalOutput(
-                action="done",
-                action_confidence=0.95,
-                goal_completed_prob=0.95,
-                decide_ms=60,
-            )
-        ]
+def test_walk_skill_enforces_two_strike_obstacle_limit() -> None:
+    scrcpy = _SimScrcpy(shift_per_read=(0, 0))  # frozen -> always blocked
+    sensor = _ScriptedSensor(
+        boxes=[BoxLocateReading(False, 0.1, None, None, 0.0, 0.0, 40)],
+        directions=[
+            OpenDirectionReading("move_N", 0.80, {"move_N": 0.80}, 40),
+            OpenDirectionReading("move_E", 0.75, {"move_E": 0.75}, 40),
+        ],
     )
     task = TacticalTaskSpec(
-        objective="Walk from corner to clinic center",
-        target_description="clinic center",
-        completion_criteria="Reached center",
-        mode="spatial",
-        waypoints=[(0.50, 0.22)],
-        avatar_center_norm=(0.88, 0.22),
-        dwell_seconds=0.02,
+        objective="Walk to hidden board",
+        target_description="board",
+        completion_criteria="at board",
+        skill="walk_to_target",
+        max_obstacle_strikes=2,
         settle_delay_s=0.01,
     )
     ctrl = TacticalController(
         scrcpy_client=scrcpy,  # type: ignore[arg-type]
-        policy=JevTacticalPolicy(jev),  # type: ignore[arg-type]
+        policy=sensor,
         task=task,
         waypoint_tick_ms=10,
+        max_waypoint_ticks=16,
     )
     res = asyncio.run(
         run_subloop(
@@ -532,49 +207,37 @@ def test_tactical_controller_resets_offcenter_avatar_norm_after_walking() -> Non
             tracer=EventTracer(),
             parent_span_id=None,
             cancel=CancellationToken(),
-            max_steps=4,
-            timeout_seconds=5.0,
+            max_steps=10,
+            timeout_seconds=10.0,
         )
     )
-    assert res.status == "success"
-    assert ctrl.task.avatar_center_norm == (0.50, 0.50)
+    assert res.status == "escalated"
+    assert "two_strike_obstacle_limit" in res.reason
+    assert res.steps == 2
 
 
-def test_tactical_controller_ui_mode_ignores_accidental_waypoints() -> None:
-    """In mode='ui', accidentally supplied waypoints must not trigger a joystick walk."""
-    scrcpy = _FakeScrcpy(shift_per_read=(0, 0))
-    jev = _ScriptedJevClient(
-        [
-            JevTacticalOutput(
-                action="tap_target",
-                action_confidence=0.92,
-                target_visible_prob=0.95,
-                goal_completed_prob=0.10,
-                popup_blocking_prob=0.05,
-                target_box=JevBox(left=0.45, top=0.75, right=0.55, bottom=0.82, confidence=0.92),
-                decide_ms=60,
-            ),
-            JevTacticalOutput(
-                action="done",
-                action_confidence=0.95,
-                goal_completed_prob=0.95,
-                decide_ms=55,
-            ),
-        ]
+def test_walk_skill_detects_click_to_move_screen_after_two_zero_legs() -> None:
+    scrcpy = _SimScrcpy(shift_per_read=(0, 0))  # zero optical flow (dark click-to-move exploration grid)
+    sensor = _ScriptedSensor(
+        boxes=[
+            BoxLocateReading(True, 0.90, (0.45, 0.30, 0.55, 0.42), (0.50, 0.36), 0.88, 0.01, 40),
+            BoxLocateReading(True, 0.90, (0.45, 0.30, 0.55, 0.42), (0.50, 0.36), 0.88, 0.01, 40),
+        ],
     )
     task = TacticalTaskSpec(
-        objective="Tap confirm button",
-        target_description="yellow confirm button",
-        completion_criteria="Dialog closed",
-        mode="ui",
-        waypoints=[(0.50, 0.78)],
+        objective="Explore glowing node",
+        target_description="glowing node",
+        completion_criteria="node reached",
+        skill="walk_to_target",
+        max_obstacle_strikes=4,
         settle_delay_s=0.01,
     )
     ctrl = TacticalController(
         scrcpy_client=scrcpy,  # type: ignore[arg-type]
-        policy=JevTacticalPolicy(jev),  # type: ignore[arg-type]
+        policy=sensor,
         task=task,
         waypoint_tick_ms=10,
+        max_waypoint_ticks=16,
     )
     res = asyncio.run(
         run_subloop(
@@ -582,12 +245,220 @@ def test_tactical_controller_ui_mode_ignores_accidental_waypoints() -> None:
             tracer=EventTracer(),
             parent_span_id=None,
             cancel=CancellationToken(),
-            max_steps=4,
-            timeout_seconds=5.0,
+            max_steps=6,
+            timeout_seconds=10.0,
+        )
+    )
+    assert res.status == "escalated"
+    assert "click_to_move_suspected" in res.reason
+
+
+# --------------------------------------------------------------------------- #
+# 2. Skill 2: clear_popups
+# --------------------------------------------------------------------------- #
+def test_clear_popups_skill_dismisses_sequence_until_clear() -> None:
+    scrcpy = _SimScrcpy(shift_per_read=(-10, 0))
+    sensor = _ScriptedSensor(
+        popups=[
+            PopupCheckReading(True, 0.95, (0.50, 0.88), 0.90, 40),
+            PopupCheckReading(True, 0.92, (0.50, 0.88), 0.85, 40),
+            PopupCheckReading(False, 0.12, None, 0.0, 40),
+        ]
+    )
+    ctrl = TacticalController(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        policy=sensor,
+        task=TacticalTaskSpec(
+            objective="Dismiss story dialogue",
+            target_description="dialogue box",
+            completion_criteria="dialogue cleared",
+            skill="clear_popups",
+            settle_delay_s=0.01,
+        ),
+    )
+    res = asyncio.run(
+        run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=6,
+            timeout_seconds=10.0,
         )
     )
     assert res.status == "success"
-    assert len(scrcpy.touches) == 0  # Zero joystick touch drags!
+    assert ctrl.memory.popups_dismissed == 2
+    assert len(scrcpy.taps) == 2
+
+
+# --------------------------------------------------------------------------- #
+# 3. Skill 3: scroll_and_tap (stops fast when screen isn't scrollable)
+# --------------------------------------------------------------------------- #
+def test_scroll_and_tap_finds_item_or_stops_fast_on_static_screen() -> None:
+    # 3a. Scroll once -> finds item -> taps -> condition satisfied
+    scrcpy = _SimScrcpy(shift_per_read=(0, -35))
+    sensor = _ScriptedSensor(
+        boxes=[
+            BoxLocateReading(False, 0.10, None, None, 0.0, 0.0, 40),
+            BoxLocateReading(True, 0.94, (0.20, 0.50, 0.80, 0.60), (0.50, 0.55), 0.89, 0.01, 40),
+        ],
+        conditions=[ConditionCheckReading(True, 0.91, 40)],
+    )
+    ctrl = TacticalController(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        policy=sensor,
+        task=TacticalTaskSpec(
+            objective="Find clinic idle reward",
+            target_description="clinic idle reward arrow",
+            completion_criteria="clinic opened",
+            skill="scroll_and_tap",
+            settle_delay_s=0.01,
+        ),
+    )
+    res = asyncio.run(
+        run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=6,
+            timeout_seconds=10.0,
+        )
+    )
+    assert res.status == "success"
+    assert len(scrcpy.swipes) == 1
     assert len(scrcpy.taps) == 1
 
+    # 3b. Non-scrollable static screen -> stops in 2 scrolls
+    scrcpy_static = _SimScrcpy(shift_per_read=(0, 0))
+    sensor_miss = _ScriptedSensor(boxes=[BoxLocateReading(False, 0.05, None, None, 0.0, 0.0, 40)])
+    ctrl2 = TacticalController(
+        scrcpy_client=scrcpy_static,  # type: ignore[arg-type]
+        policy=sensor_miss,
+        task=TacticalTaskSpec(
+            objective="Find hidden item",
+            target_description="hidden item",
+            completion_criteria="opened",
+            skill="scroll_and_tap",
+            same_action_no_effect_limit=2,
+            settle_delay_s=0.01,
+        ),
+    )
+    res2 = asyncio.run(
+        run_subloop(
+            ctrl2,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=10,
+            timeout_seconds=10.0,
+        )
+    )
+    assert res2.status == "escalated"
+    assert "scroll_not_scrollable_stopped_fast" in res2.reason
+    assert res2.steps == 2
 
+
+# --------------------------------------------------------------------------- #
+# 4. Skill 4: wait_and_collect
+# --------------------------------------------------------------------------- #
+def test_wait_and_collect_dismisses_victory_popup_and_completes() -> None:
+    scrcpy = _SimScrcpy(shift_per_read=(0, 0))
+    sensor = _ScriptedSensor(
+        conditions=[
+            ConditionCheckReading(False, 0.10, 40),
+            ConditionCheckReading(True, 0.90, 40),
+        ],
+        popups=[PopupCheckReading(True, 0.95, (0.50, 0.85), 0.90, 40)],
+    )
+    ctrl = TacticalController(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        policy=sensor,
+        task=TacticalTaskSpec(
+            objective="Wait battle and collect reward",
+            target_description="victory",
+            completion_criteria="back on town map",
+            skill="wait_and_collect",
+            settle_delay_s=0.01,
+        ),
+    )
+    res = asyncio.run(
+        run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=5,
+            timeout_seconds=10.0,
+        )
+    )
+    assert res.status == "success"
+    assert ctrl.memory.popups_dismissed == 1
+
+
+# --------------------------------------------------------------------------- #
+# 5. First-class `tap_ui` waits out loading screen & updates SASH scene
+# --------------------------------------------------------------------------- #
+def test_tap_ui_waits_out_loading_screen_and_promotes_scene_milestone(tmp_path: Path) -> None:
+    # Reads 1..2 after tap are black loading screens, read 3 returns the bright clinic frame
+    scrcpy = _SimScrcpy(dark_until_read=2)
+
+    class _MockJev:
+        model = "jev-test"
+
+        async def check_state(self, **_: Any) -> tuple[dict[str, float], int]:
+            return {"town_overworld": 0.05, "clinic_indoor": 0.95, "modal_popup": 0.02}, 50
+
+    blobs = BlobStore(tmp_path / "blobs")
+    sash = SashMemoryManager(max_upper_milestones=3, max_lower_frames=2)
+    dom = create_live_autonomous_game_domain(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        jev_client=_MockJev(),  # type: ignore[arg-type]
+        blob_store=blobs,
+        profile="last_asylum",
+        sash_manager=sash,
+    )
+    reg = ToolRegistry()
+    for t in dom.tools:
+        reg.register(t)
+    assert reg.get("tap_ui") is not None
+
+    tracer = EventTracer()
+    rt = ToolRuntime(reg, tracer)
+    state: dict[str, Any] = {}
+    res = asyncio.run(
+        rt.execute(
+            ToolCallRequest(
+                id="t1",
+                name="tap_ui",
+                arguments={"x_norm": 0.72, "y_norm": 0.42, "reason": "enter clinic", "settle_seconds": 0.15},
+            ),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            budget=Budget(),
+            session_state=state,
+        )
+    )
+    assert res.ok is True
+    assert res.data["scene"] == "clinic_indoor"
+    assert res.data["loading_ms"] > 0
+    ws = sash.get_state(state)
+    assert ws.current_scene == "clinic_indoor"
+    assert len(ws.milestones) == 1
+    assert ws.milestones[0].trigger == "scene_change"
+
+
+def test_jev_visual_sensor_parses_narrow_queries() -> None:
+    client = JevDecisionClient(api_key="test-key")
+    client._post_json_sync = lambda payload: {  # type: ignore[method-assign]
+        "answers": {
+            "target_visible": {"noul": 0.91},
+            "target_is_risky": {"noul": 0.02},
+            "target_box": {"confidence": 0.85, "box": {"left": 0.4, "top": 0.5, "right": 0.6, "bottom": 0.7}},
+        }
+    }
+    sensor = JevVisualSensor(client)
+    reading = asyncio.run(sensor.locate_box(_textured_frame(), "coin stack"))
+    assert reading.visible is True
+    assert reading.center_norm == (0.5, 0.6)
+    assert reading.confidence == 0.85

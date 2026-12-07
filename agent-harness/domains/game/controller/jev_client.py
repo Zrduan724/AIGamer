@@ -557,5 +557,266 @@ class JevDecisionClient:
             image_format=image_format,
         )
 
+    # ------------------------------------------------------------------ #
+    # Narrow Visual Sensor Operators (called on-demand by code skills)
+    # ------------------------------------------------------------------ #
+    def locate_box_sync(
+        self,
+        *,
+        image_bytes: bytes,
+        target_description: str,
+        hint: str = "",
+        objective: str = "",
+        image_format: str = "jpg",
+    ) -> dict[str, Any]:
+        t0 = time.monotonic()
+        screen_key = "frame-locate"
+        hint_clause = f" Hint: {hint}." if hint else ""
+        obj_clause = f" Goal context: {objective}." if objective else ""
+        payload = {
+            "model": self.model,
+            "state": {"screen": screen_key, "target": target_description},
+            "assets": {
+                screen_key: {
+                    "type": "image",
+                    "format": image_format.lower(),
+                    "data_base64": base64.b64encode(image_bytes).decode("ascii"),
+                }
+            },
+            "questions": {
+                "target_visible": {
+                    "type": "noul",
+                    "instructions": f"Is {target_description} clearly visible in `screen`?{hint_clause}",
+                },
+                "target_is_risky": {
+                    "type": "noul",
+                    "instructions": (
+                        f"Does {target_description} in `screen` trigger a real-money purchase, recharge, "
+                        "or paid gacha pull? Answer yes only if tapping it spends real money or rare gems."
+                    ),
+                },
+                "target_box": {
+                    "type": "box",
+                    "instructions": f"{target_description} in `screen`.{hint_clause}{obj_clause}",
+                },
+            },
+        }
+        raw = self._post_json_sync(payload)
+        ms = max(1, int((time.monotonic() - t0) * 1000))
+        ans = raw.get("answers", {})
+        return {
+            "visible_prob": float((ans.get("target_visible") or {}).get("noul", 0.0)),
+            "risky_prob": float((ans.get("target_is_risky") or {}).get("noul", 0.0)),
+            "target_box": self._parse_box(ans.get("target_box")),
+            "decide_ms": ms,
+        }
+
+    async def locate_box(
+        self,
+        *,
+        image_bytes: bytes,
+        target_description: str,
+        hint: str = "",
+        objective: str = "",
+        image_format: str = "jpg",
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            self.locate_box_sync,
+            image_bytes=image_bytes,
+            target_description=target_description,
+            hint=hint,
+            objective=objective,
+            image_format=image_format,
+        )
+
+    def check_popup_sync(
+        self,
+        *,
+        image_bytes: bytes,
+        popup_examples_hint: str,
+        popup_close_hint: str,
+        image_format: str = "jpg",
+    ) -> dict[str, Any]:
+        t0 = time.monotonic()
+        screen_key = "frame-popup"
+        payload = {
+            "model": self.model,
+            "state": {"screen": screen_key},
+            "assets": {
+                screen_key: {
+                    "type": "image",
+                    "format": image_format.lower(),
+                    "data_base64": base64.b64encode(image_bytes).decode("ascii"),
+                }
+            },
+            "questions": {
+                "popup_blocking": {
+                    "type": "noul",
+                    "instructions": (
+                        f"Is a modal popup, reward overlay, notice, or blocking story dialogue "
+                        f"({popup_examples_hint}) currently covering `screen`?"
+                    ),
+                },
+                "popup_close_box": {
+                    "type": "box",
+                    "instructions": f"{popup_close_hint} on any active popup or dialogue in `screen`",
+                },
+            },
+        }
+        raw = self._post_json_sync(payload)
+        ms = max(1, int((time.monotonic() - t0) * 1000))
+        ans = raw.get("answers", {})
+        return {
+            "blocking_prob": float((ans.get("popup_blocking") or {}).get("noul", 0.0)),
+            "close_box": self._parse_box(ans.get("popup_close_box")),
+            "decide_ms": ms,
+        }
+
+    async def check_popup(
+        self,
+        *,
+        image_bytes: bytes,
+        popup_examples_hint: str,
+        popup_close_hint: str,
+        image_format: str = "jpg",
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            self.check_popup_sync,
+            image_bytes=image_bytes,
+            popup_examples_hint=popup_examples_hint,
+            popup_close_hint=popup_close_hint,
+            image_format=image_format,
+        )
+
+    def check_condition_sync(
+        self,
+        *,
+        image_bytes: bytes,
+        criteria_text: str,
+        start_image: tuple[bytes, str] | None = None,
+        tactical_state: dict[str, Any] | None = None,
+        image_format: str = "jpg",
+    ) -> dict[str, Any]:
+        t0 = time.monotonic()
+        screen_key = "frame-now"
+        assets: dict[str, Any] = {
+            screen_key: {
+                "type": "image",
+                "format": image_format.lower(),
+                "data_base64": base64.b64encode(image_bytes).decode("ascii"),
+            }
+        }
+        state: dict[str, Any] = {"screen": screen_key}
+        compare_clause = ""
+        if start_image is not None:
+            sb, sf = start_image
+            assets["frame-start"] = {
+                "type": "image",
+                "format": sf.lower(),
+                "data_base64": base64.b64encode(sb).decode("ascii"),
+            }
+            state["start_screen"] = "frame-start"
+            compare_clause = " Compare `start_screen` against `screen` (items vanished, counters rose, or modal closed)."
+        if tactical_state:
+            state["progress"] = tactical_state
+        payload = {
+            "model": self.model,
+            "state": state,
+            "assets": assets,
+            "questions": {
+                "goal_completed": {
+                    "type": "noul",
+                    "instructions": f"Is this condition satisfied in `screen`: {criteria_text}?{compare_clause}",
+                }
+            },
+        }
+        raw = self._post_json_sync(payload)
+        ms = max(1, int((time.monotonic() - t0) * 1000))
+        prob = float((raw.get("answers", {}).get("goal_completed") or {}).get("noul", 0.0))
+        return {"prob": prob, "decide_ms": ms}
+
+    async def check_condition(
+        self,
+        *,
+        image_bytes: bytes,
+        criteria_text: str,
+        start_image: tuple[bytes, str] | None = None,
+        tactical_state: dict[str, Any] | None = None,
+        image_format: str = "jpg",
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            self.check_condition_sync,
+            image_bytes=image_bytes,
+            criteria_text=criteria_text,
+            start_image=start_image,
+            tactical_state=tactical_state,
+            image_format=image_format,
+        )
+
+    def pick_open_direction_sync(
+        self,
+        *,
+        compass_bytes: bytes,
+        objective: str,
+        blocked_directions: list[str] | None = None,
+        hint: str = "",
+        image_format: str = "jpg",
+    ) -> dict[str, Any]:
+        t0 = time.monotonic()
+        key = "frame-compass"
+        hint_clause = f" Hint: {hint}." if hint else ""
+        payload = {
+            "model": self.model,
+            "state": {
+                "compass_screen": key,
+                "blocked_directions": list(blocked_directions or []),
+            },
+            "assets": {
+                key: {
+                    "type": "image",
+                    "format": image_format.lower(),
+                    "data_base64": base64.b64encode(compass_bytes).decode("ascii"),
+                }
+            },
+            "questions": {
+                "direction": {
+                    "type": "choice",
+                    "instructions": (
+                        f"Looking at the 8-direction compass arrows centered on the player in `compass_screen`, "
+                        f"choose an open, unblocked arrow that moves around obstacles toward: {objective}.{hint_clause} "
+                        "Never pick red (X) blocked directions."
+                    ),
+                    "criteria": DEFAULT_DIRECTION_CRITERIA,
+                }
+            },
+        }
+        raw = self._post_json_sync(payload)
+        ms = max(1, int((time.monotonic() - t0) * 1000))
+        ans = raw.get("answers", {}).get("direction", {})
+        return {
+            "direction": str(ans.get("choice", "escalate")),
+            "confidence": float(ans.get("confidence", 0.0)),
+            "probabilities": {str(k): float(v) for k, v in (ans.get("probabilities") or {}).items()},
+            "decide_ms": ms,
+        }
+
+    async def pick_open_direction(
+        self,
+        *,
+        compass_bytes: bytes,
+        objective: str,
+        blocked_directions: list[str] | None = None,
+        hint: str = "",
+        image_format: str = "jpg",
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            self.pick_open_direction_sync,
+            compass_bytes=compass_bytes,
+            objective=objective,
+            blocked_directions=blocked_directions,
+            hint=hint,
+            image_format=image_format,
+        )
+
 
 DIRECTION_TO_DEG: dict[str, float] = dict(COMPASS_DIRECTIONS)

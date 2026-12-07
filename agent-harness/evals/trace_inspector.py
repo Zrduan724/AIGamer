@@ -813,8 +813,8 @@ function renderSidebar() {
     let sub = "";
     if (mainCall) {
       if (mainCall.name === "delegate_task") {
-        sub = `[${mainCall.arguments.mode || "auto"}] ${mainCall.arguments.objective || ""}`;
-      } else if (mainCall.name === "atomic_tap") {
+        sub = `[${mainCall.arguments.skill || mainCall.arguments.mode || "auto"}] ${mainCall.arguments.objective || ""}`;
+      } else if (mainCall.name === "atomic_tap" || mainCall.name === "tap_ui") {
         sub = `tap(${mainCall.arguments.x_norm}, ${mainCall.arguments.y_norm}) ${mainCall.arguments.reason || ""}`;
       } else {
         sub = mainCall.arguments.note || mainCall.arguments.reason || mainCall.name;
@@ -887,8 +887,8 @@ function buildSvgOverlay(overlays) {
 function collectStepOverlays(step) {
   const overlays = [];
   for (const c of step.calls) {
-    if (c.name === "atomic_tap" && c.arguments.x_norm != null) {
-      overlays.push({ type: "point", xy: [c.arguments.x_norm, c.arguments.y_norm], color: "#f0c05a", label: `atomic_tap` });
+    if ((c.name === "atomic_tap" || c.name === "tap_ui") && c.arguments.x_norm != null) {
+      overlays.push({ type: "point", xy: [c.arguments.x_norm, c.arguments.y_norm], color: "#f0c05a", label: c.name });
     }
     if (c.name === "delegate_task") {
       if (Array.isArray(c.arguments.waypoints) && c.arguments.waypoints.length) {
