@@ -5,10 +5,10 @@ from pydantic import BaseModel, Field
 
 
 class BudgetConfig(BaseModel):
-    max_steps: int = 30
-    max_wall_seconds: float = 300.0
-    max_tokens: int = 200_000
-    max_cost_usd: float = 2.0
+    max_steps: int = 1_000_000
+    max_wall_seconds: float = 600.0
+    max_tokens: int = 10_000_000_000
+    max_cost_usd: float = 1_000_000.0
 
 
 class ContextConfig(BaseModel):

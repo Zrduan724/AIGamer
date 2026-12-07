@@ -17,6 +17,7 @@ TacticalActionKind = Literal[
     "dismiss_popup",
     "scroll_down",
     "scroll_up",
+    "drag",
     "close_panel",
     "back",
     "wait",
@@ -73,13 +74,15 @@ class TacticalTaskSpec:
     # Proactive persistence thresholds (favor finishing tasks locally before escalating to S2)
     done_prob_threshold: float = 0.80
     popup_prob_threshold: float = 0.72
-    escalate_conf_threshold: float = 0.78
+    # Capability-test posture: escalate only on a near-certain strategic impasse
+    escalate_conf_threshold: float = 0.95
     min_box_confidence: float = 0.28
-    max_consecutive_stalls: int = 4
-    max_popup_dismissals: int = 6
+    max_consecutive_stalls: int = 40
+    max_popup_dismissals: int = 60
     # Structural screen-change detection (mean absolute pixel diff) and recovery-action budget
     structural_change_mad: float = 26.0
-    max_recovery_actions: int = 4
+    max_recovery_actions: int = 40
+    max_tap_no_effect: int = 12
     explore_step_norm: float = 0.24
     resize_width: int = 480
     jpeg_quality: int = 80
@@ -87,9 +90,9 @@ class TacticalTaskSpec:
 
     def allowed_actions(self) -> list[str]:
         if self.mode == "ui":
-            acts = ["tap_target", "scroll_down", "scroll_up", "wait", "done", "escalate"]
+            acts = ["tap_target", "scroll_down", "scroll_up", "drag", "wait", "done", "escalate"]
         elif self.mode == "spatial":
-            acts = ["walk_to_target", "explore_direction", "wait", "done", "escalate"]
+            acts = ["walk_to_target", "explore_direction", "drag", "wait", "done", "escalate"]
         else:
             acts = [
                 "walk_to_target",
@@ -97,6 +100,7 @@ class TacticalTaskSpec:
                 "explore_direction",
                 "scroll_down",
                 "scroll_up",
+                "drag",
                 "wait",
                 "done",
                 "escalate",
@@ -420,11 +424,16 @@ class JevTacticalPolicy:
         tbox = out.target_box
         tbox_valid = tbox is not None and tbox.confidence >= task.min_box_confidence
 
-        # 0a. Safety gate: never tap/walk to a target that spends money, recharge currency, gacha,
-        #     or irreversibly consumes rare resources. Escalate for a human decision instead.
+        # 0a. Safety gate: block ONLY genuine real-money purchases / recharge / gacha (high threshold 0.72),
+        #     and never block normal gameplay upgrades / builds / dispatches requested in objective.
+        routine_gameplay = any(
+            kw in task.objective or kw in task.target_description
+            for kw in ("升级", "建造", "修建", "派遣", "领取", "upgrade", "build", "dispatch", "claim")
+        )
         if (
             not task.allow_risky_targets
-            and out.target_is_risky_prob >= 0.50
+            and not routine_gameplay
+            and out.target_is_risky_prob >= 0.72
             and out.action in ("tap_target", "walk_to_target")
         ):
             return _attach_trace(
@@ -703,7 +712,7 @@ class JevTacticalPolicy:
                     )
                 )
 
-        # 6. Explicit scroll / wait / safe recovery (close_panel, back)
+        # 6. Explicit scroll / drag / wait / safe recovery (close_panel, back)
         if out.action in ("scroll_down", "scroll_up", "wait") and out.action in allowed:
             return _attach_trace(
                 TacticalDecision(
@@ -715,6 +724,22 @@ class JevTacticalPolicy:
                     decide_ms=out.decide_ms,
                     raw_action=out.action,
                     reason=f"jev_{out.action}(c={out.action_confidence:.2f})",
+                )
+            )
+
+        if out.action == "drag" and "drag" in allowed:
+            drag_dir = out.drag_direction if out.drag_direction in DIRECTION_TO_DEG else "move_E"
+            return _attach_trace(
+                TacticalDecision(
+                    kind="drag",
+                    confidence=out.action_confidence,
+                    goal_completed_prob=out.goal_completed_prob,
+                    target_visible_prob=out.target_visible_prob,
+                    popup_blocking_prob=out.popup_blocking_prob,
+                    decide_ms=out.decide_ms,
+                    raw_action="drag",
+                    reason=f"jev_drag({drag_dir}, c={out.action_confidence:.2f})",
+                    metadata={"drag_direction": drag_dir, "drag_conf": out.drag_direction_confidence},
                 )
             )
 

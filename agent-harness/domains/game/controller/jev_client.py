@@ -69,12 +69,14 @@ class JevBox(BaseModel):
 class JevTacticalOutput(BaseModel):
     """Unified single-call Jev fan-out output for S1-A tactical control (UI + spatial walking + exploration)."""
 
-    action: str  # walk_to_target | tap_target | dismiss_popup | explore_direction | scroll_down | scroll_up | wait | done | escalate
+    action: str  # walk_to_target | tap_target | dismiss_popup | explore_direction | scroll_down | scroll_up | drag | close_panel | back | wait | done | escalate
     action_confidence: float = 0.0
     action_probabilities: dict[str, float] = Field(default_factory=dict)
     explore_direction: str = "escalate"  # move_N..move_NW | escalate
     explore_direction_confidence: float = 0.0
     explore_direction_probabilities: dict[str, float] = Field(default_factory=dict)
+    drag_direction: str = "move_E"  # 8 compass directions for camera pan / screen drag
+    drag_direction_confidence: float = 0.0
     goal_completed_prob: float = 0.0
     target_visible_prob: float = 0.0
     popup_blocking_prob: float = 0.0
@@ -105,6 +107,10 @@ DEFAULT_TACTICAL_ACTION_CRITERIA: dict[str, str] = {
     ),
     "scroll_down": "A scrollable UI list/panel is open and the target item is likely further down.",
     "scroll_up": "A scrollable UI list/panel is open and the target item is likely further up.",
+    "drag": (
+        "The map, camera, or horizontal carousel needs to be dragged/panned across the screen to bring an "
+        "off-screen building, area, or page into view (without walking the character)."
+    ),
     "close_panel": (
         "An unfamiliar panel, sub-screen, or dialog is open and none of the expected target elements are "
         "visible; close it via its X / close button to return to a known screen."
@@ -375,6 +381,17 @@ class JevDecisionClient:
                 "criteria": DEFAULT_DIRECTION_CRITERIA,
             }
 
+        if "drag" in criteria:
+            questions["drag_direction"] = {
+                "type": "choice",
+                "instructions": (
+                    f"If you need to pan/drag the camera or slide a page in `screen` to reveal {target_description}, "
+                    "which direction should the VIEWPORT move toward? (e.g. move_E pans the camera right to see "
+                    "areas to the east; move_S pans down)."
+                ),
+                "criteria": {k: v for k, v in DEFAULT_DIRECTION_CRITERIA.items() if k != "escalate"},
+            }
+
         payload = {
             "model": self.model,
             "state": state,
@@ -387,6 +404,7 @@ class JevDecisionClient:
 
         act_ans = answers.get("action", {})
         dir_ans = answers.get("explore_direction", {})
+        drag_ans = answers.get("drag_direction", {})
         done_ans = answers.get("goal_completed", {})
         vis_ans = answers.get("target_visible", {})
         pop_ans = answers.get("popup_blocking", {})
@@ -403,6 +421,8 @@ class JevDecisionClient:
             explore_direction_probabilities={
                 str(k): float(v) for k, v in (dir_ans.get("probabilities") or {}).items()
             },
+            drag_direction=str(drag_ans.get("choice", "move_E")),
+            drag_direction_confidence=float(drag_ans.get("confidence", 0.0)),
             goal_completed_prob=float(done_ans.get("noul", 0.0)),
             target_visible_prob=float(vis_ans.get("noul", 0.0)),
             popup_blocking_prob=float(pop_ans.get("noul", 0.0)),

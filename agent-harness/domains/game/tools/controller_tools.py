@@ -164,8 +164,8 @@ class DelegateTaskArgs(BaseModel):
             "These never spend money or rare currency."
         ),
     )
-    max_steps: int = Field(default=40, ge=1, le=40)
-    timeout_seconds: float = Field(default=180.0, gt=0.0, le=180.0)
+    max_steps: int = Field(default=500, ge=1, le=10000)
+    timeout_seconds: float = Field(default=600.0, gt=0.0, le=3600.0)
 
 
 class AtomicTapArgs(BaseModel):
@@ -454,13 +454,13 @@ def build_delegate_task_tool(
         description=(
             "Delegate a complete multi-step subtask to the autonomous System One TacticalController "
             "(handles 25 Hz joystick movement, multi-waypoint polylines, local obstacle wall-slide, "
-            "UI taps/scrolling, and inline reward/dialogue popup dismissal). Returns a fresh terminal "
-            "screenshot once the subtask is done or a genuine impasse occurs."
+            "UI taps/scrolling, screen drag/pan, and inline reward/dialogue popup dismissal). Returns a fresh "
+            "terminal screenshot once the subtask is done or a genuine impasse occurs."
         ),
         args_model=DelegateTaskArgs,
         handler=handle_delegate_task,
         risk_level="guarded",
-        timeout_s=185.0,
+        timeout_s=3600.0,
         tags=["game", "subloop", "tactical_controller"],
     )
 

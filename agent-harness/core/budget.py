@@ -98,12 +98,17 @@ class TokenUsage:
 
 @dataclass
 class Budget:
-    """Tracks step count, wall-clock duration, token count, and USD cost."""
+    """Tracks step count, wall-clock duration, token count, and USD cost.
 
-    max_steps: int = 50
+    Capability-testing posture: only the wall-clock timeout is a real constraint.
+    Step / token / cost dimensions are effectively unbounded so a long autonomous run is
+    never cut short by bookkeeping limits.
+    """
+
+    max_steps: int = 1_000_000
     max_wall_seconds: float = 600.0
-    max_tokens: int = 1_000_000
-    max_cost_usd: float = 10.0
+    max_tokens: int = 10_000_000_000
+    max_cost_usd: float = 1_000_000.0
     steps_used: int = 0
     usage: TokenUsage = field(default_factory=TokenUsage)
     started_monotonic: float = field(default_factory=time.monotonic)

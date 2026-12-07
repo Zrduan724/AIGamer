@@ -42,7 +42,7 @@ class AnthropicMessagesAdapter(ModelAdapter):
         blob_root: Path | None = None,
         max_tokens: int = 4096,
         thinking_budget_tokens: int | None = 192,
-        timeout_s: float = 60.0,
+        timeout_s: float = 120.0,
     ) -> None:
         self.name = _normalize_model_slug(model)
         self._api_key = (

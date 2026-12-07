@@ -68,7 +68,7 @@ class TacticalController(SubLoopExecutor):
         motion_estimator: MotionStateEstimator | None = None,
         blob_store: BlobStore | None = None,
         waypoint_tick_ms: int = 90,
-        max_waypoint_ticks: int = 85,
+        max_waypoint_ticks: int = 200,
     ) -> None:
         self.scrcpy_client = scrcpy_client
         self.policy = policy
@@ -184,6 +184,32 @@ class TacticalController(SubLoopExecutor):
             self.scrcpy_client.swipe, mx, top_y, mx, bot_y, duration_ms=340, steps=12
         )
         return f"scroll_up({mx},{top_y}->{mx},{bot_y})"
+
+    async def _drag_viewport(self, direction: str) -> str:
+        """
+        Drag/pan the viewport in the requested compass direction.
+
+        Note the natural touch-pan inversion: to pan the camera East (+X), a finger drags
+        West (-X) across the center of the screen.
+        """
+        from domains.game.controller.jev_client import DIRECTION_TO_DEG
+
+        w = max(1, self.scrcpy_client.screen_width)
+        h = max(1, self.scrcpy_client.screen_height)
+        deg = DIRECTION_TO_DEG.get(direction, 90.0)
+        rad = math.radians(deg)
+        # Viewport move (dx_view, dy_view) requires finger drag in (-dx_view, -dy_view)
+        finger_dx = -math.sin(rad) * 0.28 * w
+        finger_dy = math.cos(rad) * 0.22 * h
+        cx, cy = 0.50 * w, 0.50 * h
+        x1 = max(int(0.10 * w), min(int(0.90 * w), int(round(cx - finger_dx * 0.5))))
+        y1 = max(int(0.18 * h), min(int(0.82 * h), int(round(cy - finger_dy * 0.5))))
+        x2 = max(int(0.10 * w), min(int(0.90 * w), int(round(cx + finger_dx * 0.5))))
+        y2 = max(int(0.18 * h), min(int(0.82 * h), int(round(cy + finger_dy * 0.5))))
+        await asyncio.to_thread(
+            self.scrcpy_client.swipe, x1, y1, x2, y2, duration_ms=380, steps=14
+        )
+        return f"drag({direction}:{x1},{y1}->{x2},{y2})"
 
     def _clone_motion_estimator(self) -> MotionStateEstimator:
         if self._motion_estimator is not None:
@@ -693,7 +719,8 @@ class TacticalController(SubLoopExecutor):
                 if not tap_no_effect
                 else f"Tap at ({tx},{ty}) had no visual effect; try another element or escalate."
             )
-            if self.memory.consecutive_stalls >= min(3, self.task.max_consecutive_stalls):
+            if self.memory.consecutive_stalls >= min(self.task.max_tap_no_effect, self.task.max_consecutive_stalls):
+                # Only escalate on repeated taps if `max_tap_no_effect` is genuinely exceeded
                 reason = f"ui_tap_no_effect_after_{self.memory.consecutive_stalls}_attempts"
                 self._record(step_index, dec, "escalate", reason, f"tap({tx},{ty})")
                 return SubLoopStepOutcome(
@@ -742,6 +769,39 @@ class TacticalController(SubLoopExecutor):
                 reason=dec.reason,
                 timings_ms={"decide_ms": dec.decide_ms},
                 metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref),
+            )
+
+        # 7a. Screen drag / camera pan (any compass direction)
+        if dec.kind == "drag":
+            drag_dir = str(dec.metadata.get("drag_direction") or "move_E")
+            detail = await self._drag_viewport(drag_dir)
+            self.memory.record_action(detail)
+            await asyncio.sleep(self.task.settle_delay_s)
+            post_frame = self.scrcpy_client.get_latest_frame(copy=True)
+            no_effect = post_frame is not None and self._frame_mad(frame.bgr, post_frame.bgr) < 4.0
+            if no_effect:
+                self.memory.consecutive_stalls += 1
+                self.memory.last_event_note = f"{detail} produced minimal screen shift; try another drag direction."
+            else:
+                self.memory.consecutive_stalls = 0
+                self.memory.last_event_note = f"Dragged viewport ({detail}); inspect updated screen."
+            if self.memory.consecutive_stalls >= self.task.max_consecutive_stalls:
+                reason = f"drag_stalled_after_{self.memory.consecutive_stalls}_attempts"
+                self._record(step_index, dec, "escalate", reason, detail)
+                return SubLoopStepOutcome(
+                    status="escalate",
+                    action="escalate",
+                    reason=reason,
+                    timings_ms={"decide_ms": dec.decide_ms},
+                    metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref),
+                )
+            self._record(step_index, dec, "continue", dec.reason, detail)
+            return SubLoopStepOutcome(
+                status="continue",
+                action=detail,
+                reason=dec.reason,
+                timings_ms={"decide_ms": dec.decide_ms},
+                metadata=self._decision_trace_meta(dec, frame_ref=step_frame_ref, extra={"no_effect": no_effect}),
             )
 
         # 7b. Safe recovery primitives: close the active panel or send system BACK.

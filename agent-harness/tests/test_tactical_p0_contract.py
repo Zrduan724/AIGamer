@@ -378,3 +378,66 @@ def test_back_action_presses_back_and_respects_recovery_cap() -> None:
     assert res.status == "escalated"
     assert "recovery_action_cap_reached" in res.reason
     assert scrcpy.back_presses == 2
+
+
+def test_drag_action_swipes_opposite_to_viewport_pan_direction() -> None:
+    """Panning the viewport East (move_E) drags a finger West (x1 > x2)."""
+    swipes: list[tuple[int, int, int, int]] = []
+
+    class _SwipeScrcpy(_TransitionScrcpy):
+        def swipe(self, x1: int, y1: int, x2: int, y2: int, **_: Any) -> None:
+            swipes.append((x1, y1, x2, y2))
+
+    scrcpy = _SwipeScrcpy()
+    policy = _ScriptedPolicy([
+        TacticalDecision(
+            kind="drag",
+            confidence=0.9,
+            reason="pan east",
+            metadata={"drag_direction": "move_E"},
+        ),
+        TacticalDecision(kind="done", confidence=0.95, goal_completed_prob=0.95, reason="found"),
+    ])
+    task = TacticalTaskSpec(
+        objective="find building to the east",
+        target_description="east building",
+        completion_criteria="visible",
+    )
+    ctrl = TacticalController(scrcpy_client=scrcpy, policy=policy, task=task)  # type: ignore[arg-type]
+
+    async def _run() -> Any:
+        from core.budget import Budget
+
+        return await run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=5,
+            timeout_seconds=20.0,
+            parent_budget=Budget(max_steps=5, max_wall_seconds=20.0),
+        )
+
+    res = asyncio.run(_run())
+    assert res.status == "success"
+    assert len(swipes) == 1
+    x1, _, x2, _ = swipes[0]
+    assert x1 > x2  # finger moved left to pan viewport east
+
+
+def test_routine_upgrade_objective_bypasses_false_risk_block() -> None:
+    policy = JevTacticalPolicy(_StubJev(JevTacticalOutput(  # type: ignore[arg-type]
+        action="tap_target",
+        action_confidence=0.9,
+        target_visible_prob=0.9,
+        target_is_risky_prob=0.71,  # false positive on normal building upgrade
+        target_box=JevBox(left=0.4, top=0.7, right=0.6, bottom=0.8, confidence=0.9),
+        decide_ms=80,
+    )))
+    spec = TacticalTaskSpec(
+        objective="升级4号病房",
+        target_description="绿色升级按钮",
+        completion_criteria="upgraded",
+    )
+    dec = asyncio.run(policy.decide(_dummy_frame(), spec, LocalTaskMemory()))
+    assert dec.kind == "tap"

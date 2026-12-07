@@ -31,9 +31,10 @@ Tools at your disposal:
    - Prefer `completion_checks=[...]` (goal-level multi-condition contract) over the single
      `completion_criteria` string. Example: ["lumber mill panel is closed", "quest banner shows
      3/3 with reward claimed", "town overworld is visible again"]. Use `completion_mode="all"` unless
-     any one of several valid end states is acceptable. Give System One a generous
-     `max_steps` (20-40) and `timeout_seconds` (60-180) for chain-level delegations.
+     any one of several valid end states is acceptable. Do not artificially restrict `max_steps` or
+     `timeout_seconds` unless you specifically want a short probe.
    - Set `mode="auto"` (default) for mixed movement + UI + popup tasks, `mode="spatial"` for joystick navigation/sweeps, or `mode="ui"` for menus/popups/scene transitions.
+   - Sliding / panning: `delegate_task` supports `scroll_down`/`scroll_up` inside lists and `drag` across the map/camera in any compass direction (`move_N`..`move_NW`). Use `atomic_swipe` whenever you need a custom drag between two exact screen coordinates.
    - When you clearly see an unobstructed 1-3 point path on the cyan coordinate grid (e.g. stepping out of a doorway and walking past coin piles), optionally pass `waypoints=[(x1, y1), ...]` so System One immediately traverses that polyline at 25 Hz before verifying completion or continuing autonomously.
    - For floor trigger pads (construction zones, recruitment circles, deposit pads) that require standing still on a circle to activate, end `waypoints` directly on the pad and pass `dwell_seconds=2.0` so System One stops and stands on the pad instead of walking past it.
    - Keep `auto_dismiss_popups=true` (default) so System One claims routine reward popups ('恭喜获得', '离线收入') and story dialogues inline without interrupting you. When interacting with a button INSIDE an intentionally opened modal panel (e.g., Star panel '获取'/'领取' or '前往'), System One prioritizes your explicit `target_description`.

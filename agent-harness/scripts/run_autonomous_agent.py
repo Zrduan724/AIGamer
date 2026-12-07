@@ -252,15 +252,15 @@ def main() -> None:
         default="帮我进入诊所收集地上的铜币，如果有弹窗或对话就处理掉，收集完后返回主城",
     )
     parser.add_argument("--model", default=None)
-    parser.add_argument("--max-steps", type=int, default=40)
-    parser.add_argument("--timeout", type=float, default=360.0)
+    parser.add_argument("--max-steps", type=int, default=1_000_000)
+    parser.add_argument("--timeout", type=float, default=600.0)
     parser.add_argument(
         "--min-duration",
         type=float,
         default=0.0,
         help="Minimum wall-clock seconds to keep playing before allowing System Two to finish",
     )
-    parser.add_argument("--max-tokens", type=int, default=1_000_000)
+    parser.add_argument("--max-tokens", type=int, default=10_000_000_000)
     parser.add_argument(
         "--record",
         default=None,
