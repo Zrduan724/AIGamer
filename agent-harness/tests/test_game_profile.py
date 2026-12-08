@@ -9,7 +9,7 @@ import pytest
 from domains.game.controller.tactical_controller import TacticalController
 from domains.game.controller.tactical_policy import JevTacticalPolicy, TacticalTaskSpec
 from domains.game.domain import create_live_autonomous_game_domain
-from domains.game.env.scrcpy_driver import ScrcpyFrame
+from domains.game.env.scrcpy_client import ScrcpyFrame
 from domains.game.memory.topology_memory import SemanticTopologyMemory
 from domains.game.perception.motion import MotionStateEstimator
 from domains.game.profile import GameProfile, load_game_profile

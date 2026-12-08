@@ -8,7 +8,7 @@ from domains.game.controller.jev_client import JevDecisionClient
 from domains.game.controller.tactical_policy import TacticalPolicy
 from domains.game.controller.verifier import TwoTierVerifier
 from domains.game.env.android import GameEnvironment
-from domains.game.env.scrcpy_driver import ScrcpyClient
+from domains.game.env.scrcpy_client import ScrcpyClient
 from domains.game.instructions.prompts import (
     GAME_STATIC_RULES,
     GAME_SYSTEM_PROMPT,
@@ -39,11 +39,8 @@ def create_game_domain(
     verifier: TwoTierVerifier | None = None,
     session_store: SessionStore | None = None,
     include_visual_controller: bool = True,
-    scrcpy_client: ScrcpyClient | None = None,
-    jev_client: JevDecisionClient | None = None,
-    tactical_policy: TacticalPolicy | None = None,
 ) -> DomainExtension:
-    """Builds the complete Game Domain extension without leaking game specifics into Agent Core."""
+    """Builds the simulation/CLI Game Domain extension without leaking game specifics into Agent Core."""
     tools = build_atomic_game_tools(env, perception)
     if include_visual_controller:
         tools.append(
@@ -55,14 +52,6 @@ def create_game_domain(
                 session_store=session_store,
             )
         )
-    if scrcpy_client is not None and jev_client is not None:
-        tools.append(
-            build_delegate_task_tool(
-                scrcpy_client=scrcpy_client,
-                jev_client=jev_client,
-                policy=tactical_policy,
-            )
-        )
     return DomainExtension(
         name="game",
         instructions=GAME_SYSTEM_PROMPT,
@@ -72,7 +61,6 @@ def create_game_domain(
         permission_rules=[game_high_risk_permission_rule],
         metadata={
             "include_visual_controller": include_visual_controller,
-            "live_tactical_controller": scrcpy_client is not None and jev_client is not None,
         },
     )
 

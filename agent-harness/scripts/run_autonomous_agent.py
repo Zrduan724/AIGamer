@@ -34,12 +34,12 @@ from core.loop import run_agent
 from core.session import Session
 from domains.game.controller.jev_client import JevDecisionClient, load_env_file
 from domains.game.domain import create_live_autonomous_game_domain
-from domains.game.env.scrcpy_driver import ScrcpyClient, ScrcpyVideoRecorder
+from domains.game.env.scrcpy_client import ScrcpyClient
+from domains.game.env.screen_recorder import ScrcpyVideoRecorder
 from domains.game.memory.sash_memory import SashMemoryManager
 from domains.game.memory.topology_memory import EpisodicPlaybookMemory, SemanticTopologyMemory
 from domains.game.profile import load_game_profile
 from evals.trace_inspector import render_trace_inspector_html
-from evals.trajectory_viewer import render_trajectory_html
 from models.llm.anthropic_adapter import AnthropicMessagesAdapter
 from models.llm.openai_adapter import OpenAIModelAdapter
 from storage.blob_store import BlobStore
@@ -234,10 +234,8 @@ async def run_live_autonomous(
             encoding="utf-8",
         )
         print(f"[OK] Saved full trace -> {trace_out}")
-        traj_html = render_trajectory_html(trace_out)
-        print(f"[OK] Rendered 2D trajectory HTML -> {traj_html}")
         insp_html = render_trace_inspector_html(trace_out, db_path=run_dir / "memory.db")
-        print(f"[OK] Rendered visual trace inspector HTML -> {insp_html}")
+        print(f"[OK] Rendered unified trace inspector HTML -> {insp_html}")
 
 
 def main() -> None:

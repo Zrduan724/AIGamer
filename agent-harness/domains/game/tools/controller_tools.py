@@ -15,7 +15,7 @@ from domains.game.controller.tactical_policy import (
     TacticalTaskSpec,
     encode_frame_jpeg,
 )
-from domains.game.env.scrcpy_driver import ScrcpyClient
+from domains.game.env.scrcpy_client import ScrcpyClient
 from domains.game.memory.sash_memory import PlanStep, SashMemoryManager
 from domains.game.perception.motion import MotionStateEstimator, render_coordinate_grid_overlay
 from domains.game.profile import GameProfile, load_game_profile

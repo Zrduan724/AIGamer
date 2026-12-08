@@ -58,36 +58,3 @@ class AdbScreencapBackend(FrameCaptureBackend):
             capture_ms=capture_ms,
             backend=self.backend_name,
         )
-
-
-class ScrcpyStreamCaptureBackend(FrameCaptureBackend):
-    """
-    Placeholder adapter for low-latency scrcpy / minicap / emulator framebuffer capture.
-    Falls back to a pluggable raw-frame provider or AdbScreencapBackend when stream isn't attached.
-    """
-
-    backend_name = "scrcpy_stream"
-
-    def __init__(
-        self,
-        *,
-        fallback: FrameCaptureBackend | None = None,
-        serial: str | None = None,
-    ) -> None:
-        self._fallback = fallback or AdbScreencapBackend(serial=serial)
-        self._latest_frame: FrameCaptureResult | None = None
-
-    def push_stream_frame(self, png_bytes: bytes, resolution: tuple[int, int], capture_ms: int = 12) -> None:
-        self._latest_frame = FrameCaptureResult(
-            png_bytes=png_bytes,
-            resolution=resolution,
-            capture_ms=capture_ms,
-            backend=self.backend_name,
-        )
-
-    async def capture(self) -> FrameCaptureResult:
-        if self._latest_frame is not None:
-            return self._latest_frame
-        res = await self._fallback.capture()
-        res.metadata["fallback_from"] = self.backend_name
-        return res

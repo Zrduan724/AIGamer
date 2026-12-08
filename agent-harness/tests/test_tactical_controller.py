@@ -22,7 +22,7 @@ from domains.game.controller.tactical_policy import (
     TacticalTaskSpec,
 )
 from domains.game.domain import create_live_autonomous_game_domain
-from domains.game.env.scrcpy_driver import ScrcpyFrame
+from domains.game.env.scrcpy_client import ScrcpyFrame
 from domains.game.memory.sash_memory import SashMemoryManager
 from storage.blob_store import BlobStore
 from tools.registry import ToolRegistry

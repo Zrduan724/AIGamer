@@ -6,11 +6,11 @@ from typing import Any
 import cv2
 import numpy as np
 
-from domains.game.env.scrcpy_driver import (
+from domains.game.env.joystick_driver import JoystickDriver
+from domains.game.env.scrcpy_client import (
     AMOTION_EVENT_ACTION_DOWN,
     AMOTION_EVENT_ACTION_MOVE,
     AMOTION_EVENT_ACTION_UP,
-    JoystickDriver,
 )
 from domains.game.perception.motion import MotionStateEstimator, render_compass_overlay
 

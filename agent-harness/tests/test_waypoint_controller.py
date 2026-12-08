@@ -10,7 +10,7 @@ from core.budget import CancellationToken
 from core.events import EventTracer
 from core.subloop import run_subloop
 from domains.game.controller.waypoint_controller import WaypointGoal, WaypointWalkController
-from domains.game.env.scrcpy_driver import ScrcpyFrame
+from domains.game.env.scrcpy_client import ScrcpyFrame
 from domains.game.perception.motion import render_coordinate_grid_overlay
 
 

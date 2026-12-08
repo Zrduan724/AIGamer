@@ -23,7 +23,8 @@ from domains.game.controller.tactical_policy import (
     format_completion_criteria,
 )
 from domains.game.controller.waypoint_controller import WaypointGoal, WaypointWalkController
-from domains.game.env.scrcpy_driver import JoystickDriver, ScrcpyClient
+from domains.game.env.joystick_driver import JoystickDriver
+from domains.game.env.scrcpy_client import ScrcpyClient
 from domains.game.perception.motion import MotionStateEstimator
 from storage.blob_store import BlobStore
 

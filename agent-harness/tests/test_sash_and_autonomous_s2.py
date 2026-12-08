@@ -12,9 +12,9 @@ from core.context import ContextEngine
 from core.events import EventTracer
 from core.loop import run_agent
 from core.session import Session
-from domains.game.controller.jev_client import JevBox, JevTacticalOutput
+from domains.game.controller.jev_client import JevBox
 from domains.game.domain import create_live_autonomous_game_domain
-from domains.game.env.scrcpy_driver import ScrcpyFrame
+from domains.game.env.scrcpy_client import ScrcpyFrame
 from domains.game.memory.sash_memory import SashContextTransform, SashMemoryManager
 from domains.game.memory.topology_memory import EpisodicPlaybookMemory, SemanticTopologyMemory
 from models.base import Message, ModelAdapter, ModelResponse, ToolCallRequest
@@ -80,17 +80,6 @@ class _FakeJev:
 
     async def pick_open_direction(self, **_: Any) -> dict[str, Any]:
         return {"direction": "move_S", "confidence": 0.85, "probabilities": {"move_S": 0.85}, "decide_ms": 80}
-
-    async def decide_tactical(self, **_: Any) -> JevTacticalOutput:
-        return JevTacticalOutput(
-            action="done",
-            action_confidence=0.95,
-            goal_completed_prob=0.94,
-            target_visible_prob=0.1,
-            popup_blocking_prob=0.02,
-            target_box=JevBox(left=0.46, top=0.45, right=0.54, bottom=0.53, confidence=0.88),
-            decide_ms=100,
-        )
 
 
 class _ScriptedSystemTwoModel(ModelAdapter):

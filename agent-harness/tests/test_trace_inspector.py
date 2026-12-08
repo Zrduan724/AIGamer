@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from evals.trajectory_viewer import extract_trajectory, render_trajectory_html
+from evals.trace_inspector import extract_trajectory, render_trace_inspector_html
 
 
 def test_extract_and_render_trajectory_with_dx_dy_and_angle_fallback(tmp_path: Path) -> None:
@@ -172,7 +172,7 @@ def test_extract_and_render_trajectory_with_dx_dy_and_angle_fallback(tmp_path: P
 
     src = tmp_path / "sess_test_traj_trace.json"
     src.write_text(json.dumps(trace), encoding="utf-8")
-    out = render_trajectory_html(src)
+    out = render_trace_inspector_html(src)
     assert out.exists()
     html_text = out.read_text(encoding="utf-8")
     assert "<polyline" in html_text

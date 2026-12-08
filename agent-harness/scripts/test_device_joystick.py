@@ -25,7 +25,8 @@ if str(ROOT) not in sys.path:
 
 import cv2
 
-from domains.game.env.scrcpy_driver import JoystickDriver, ScrcpyClient
+from domains.game.env.joystick_driver import JoystickDriver
+from domains.game.env.scrcpy_client import ScrcpyClient
 from domains.game.perception.motion import MotionStateEstimator, render_compass_overlay
 
 

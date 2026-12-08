@@ -74,7 +74,7 @@ class AndroidEnv(GameEnvironment):
         if capture_backend is not None:
             self.capture_backend = capture_backend
         elif scrcpy_client is not None:
-            from domains.game.env.scrcpy_driver import LiveScrcpyCaptureBackend
+            from domains.game.env.scrcpy_client import LiveScrcpyCaptureBackend
 
             self.capture_backend = LiveScrcpyCaptureBackend(scrcpy_client)
         else:
@@ -90,7 +90,7 @@ class AndroidEnv(GameEnvironment):
                 raise RuntimeError(
                     "Continuous virtual joystick requires an attached ScrcpyClient on AndroidEnv."
                 )
-            from domains.game.env.scrcpy_driver import JoystickDriver
+            from domains.game.env.joystick_driver import JoystickDriver
 
             self._joystick = JoystickDriver(self.scrcpy_client)
         return self._joystick

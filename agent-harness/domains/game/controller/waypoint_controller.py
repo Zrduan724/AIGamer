@@ -9,7 +9,8 @@ from typing import Any
 from core.budget import CancellationToken
 from core.events import EventTracer
 from core.subloop import SubLoopExecutor, SubLoopStepOutcome
-from domains.game.env.scrcpy_driver import JoystickDriver, ScrcpyClient
+from domains.game.env.joystick_driver import JoystickDriver
+from domains.game.env.scrcpy_client import ScrcpyClient
 from domains.game.perception.motion import MotionStateEstimator
 
 
