@@ -187,6 +187,7 @@ class PopupCheckReading:
     close_center_norm: tuple[float, float] | None
     close_confidence: float
     decide_ms: int
+    close_box_norm: tuple[float, float, float, float] | None = None
     raw: dict[str, Any] = field(default_factory=dict)
 
 
@@ -354,12 +355,14 @@ class JevVisualSensor:
             popup_close_hint=popup_close_hint,
         )
         pbox = out["close_box"]
+        close_box_norm = (pbox.left, pbox.top, pbox.right, pbox.bottom) if pbox is not None else None
         return PopupCheckReading(
             blocking=out["blocking_prob"] >= 0.68,
             blocking_prob=out["blocking_prob"],
             close_center_norm=pbox.center if pbox is not None else None,
             close_confidence=pbox.confidence if pbox is not None else 0.0,
             decide_ms=out["decide_ms"],
+            close_box_norm=close_box_norm,
             raw=out,
         )
 

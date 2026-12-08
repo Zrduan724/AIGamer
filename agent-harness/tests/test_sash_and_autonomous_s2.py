@@ -396,3 +396,11 @@ def test_autonomous_system_two_loop_with_4layer_memory(tmp_path: Path) -> None:
     recalled = episodic.retrieve_context("进诊所收铜币", domain="game_live")
     assert "Verified Past Playbooks" in recalled
     assert "Milestones:" in recalled
+
+    # Verify per-step SASH context_snapshot was captured on model.completed trace events
+    model_events = [e for e in tracer.events if e.type == "model.completed"]
+    assert len(model_events) == 5
+    assert "context_snapshot" in model_events[2].payload
+    snap = model_events[2].payload["context_snapshot"]
+    assert snap["scene"] == "clinic_indoor"
+    assert len(snap["milestones"]) >= 1

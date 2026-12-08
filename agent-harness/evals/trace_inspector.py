@@ -803,6 +803,15 @@ def _build_steps_model(
             if tg not in seen_tags:
                 seen_tags.append(tg)
 
+        ctx_snap = p.get("context_snapshot")
+        if isinstance(ctx_snap, dict):
+            ms_out = []
+            for ms in ctx_snap.get("milestones") or []:
+                ms_item = dict(ms)
+                ms_item["img_uri"] = _encode_blob_data_uri(ms.get("screenshot_ref"), run_dir)
+                ms_out.append(ms_item)
+            ctx_snap = {**ctx_snap, "milestones": ms_out}
+
         steps.append(
             {
                 "step": step_num,
@@ -818,6 +827,7 @@ def _build_steps_model(
                 "before_img_uri": _encode_blob_data_uri(before_img_ref, run_dir),
                 "after_img_ref": after_img_ref,
                 "after_img_uri": _encode_blob_data_uri(after_img_ref, run_dir),
+                "context_snapshot": ctx_snap,
                 "calls": calls_out,
                 "is_problem": is_problem,
                 "problem_tags": seen_tags,
@@ -1663,6 +1673,50 @@ function renderOverview() {
   `;
 }
 
+function renderContextSnapshot(snap) {
+  if (!snap) return "";
+  const planRows = (snap.plan || []).map(p => `
+    <tr>
+      <td><code>${esc(p.id)}</code></td>
+      <td><span class="pill ${p.status === "completed" ? "green" : (p.status === "in_progress" ? "blue" : "")}">${esc(p.status)}</span></td>
+      <td>${esc(p.title)}</td>
+      <td style="color:var(--muted);">${esc(p.notes || "")}</td>
+    </tr>
+  `).join("");
+  const msCards = (snap.milestones || []).map(m => `
+    <div style="border:1px solid var(--border);border-radius:8px;padding:8px;background:#0c0f15;">
+      <div style="font-size:11.5px;margin-bottom:4px;">
+        <span class="pill purple">#${m.milestone_id} ${esc(m.trigger)}</span>
+        <span class="pill">${esc(m.scene)}</span>
+      </div>
+      <div style="font-size:11.5px;color:#dbe7f7;margin-bottom:4px;">${esc(m.summary)}</div>
+      ${m.s2_observation ? `<div style="font-size:11px;color:var(--cyan);margin-bottom:4px;">S2: ${esc(m.s2_observation)}</div>` : ""}
+      ${m.img_uri ? `<img src="${m.img_uri}" style="max-height:160px;max-width:100%;border-radius:4px;border:1px solid #2a3346;" />` : `<div style="font-size:11px;color:var(--muted);">${esc(m.screenshot_ref)}</div>`}
+    </div>
+  `).join("");
+  return `
+    <div class="card">
+      <h2>
+        <span>本轮 S2 输入的 SASH 上下文快照</span>
+        <span>
+          <span class="pill">scene=${esc(snap.scene)}</span>
+          <span class="pill">sawtooth_idx=${esc(snap.active_segment_start_event_idx)}</span>
+          <span class="pill purple">Upper=${(snap.milestones || []).length}</span>
+          <span class="pill blue">Lower=${(snap.lower_kept_refs || []).length}</span>
+        </span>
+      </h2>
+      ${snap.guardrail_warning ? `<div class="notice">${esc(snap.guardrail_warning)}</div>` : ""}
+      ${planRows ? `<h3>Plan Checklist</h3><table class="kv-table"><tbody>${planRows}</tbody></table>` : ""}
+      <details>
+        <summary>展开本轮喂给 S2 的 ${(snap.milestones || []).length} 张 Upper Sash 里程碑图与文字摘要</summary>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;margin-top:10px;">
+          ${msCards || '<div class="empty-state">无 Upper Sash 里程碑</div>'}
+        </div>
+      </details>
+    </div>
+  `;
+}
+
 function renderMain() {
   if (viewTab === "overview") {
     renderOverview();
@@ -1763,6 +1817,8 @@ function renderMain() {
       </div>
     ` : ""}
 
+    ${renderContextSnapshot(step.context_snapshot)}
+
     ${callsHtml}
   `;
 
@@ -1848,7 +1904,12 @@ def render_trace_inspector_html(
     """Render an interactive single-file HTML trace inspector for a real autonomous agent trace."""
     trace_json_path = Path(trace_json_path)
     run_dir = trace_json_path.parent
-    db_file = Path(db_path) if db_path is not None else (run_dir / "memory.db")
+    if db_path is not None:
+        db_file = Path(db_path)
+    elif (run_dir / "memory.db").exists():
+        db_file = run_dir / "memory.db"
+    else:
+        db_file = run_dir.parent / "memory.db"
     trace_data = json.loads(trace_json_path.read_text(encoding="utf-8"))
     model = _build_steps_model(trace_data, run_dir=run_dir, db_path=db_file)
 
@@ -1875,7 +1936,7 @@ def main() -> None:
 
     target = Path(args.target)
     if args.all and target.is_dir():
-        for p in sorted(target.glob("*_trace.json")):
+        for p in sorted(target.rglob("*_trace.json")):
             out = render_trace_inspector_html(p, db_path=Path(args.db) if args.db else None)
             print(f"[OK] {out}")
     else:

@@ -490,4 +490,31 @@ class SashContextTransform:
         working_tail_msg = Message.user("\n\n".join(dynamic_blocks))
         working_tail_msg.metadata["sash"] = "working_tail"
 
+        session.state["_last_context_snapshot"] = {
+            "scene": ws.current_scene,
+            "active_segment_start_event_idx": ws.active_segment_start_event_idx,
+            "plan": [
+                {"id": p.id, "title": p.title, "status": p.status, "notes": p.notes}
+                for p in ws.plan
+            ],
+            "milestones": [
+                {
+                    "milestone_id": m.milestone_id,
+                    "trigger": m.trigger,
+                    "scene": m.scene,
+                    "stage": m.stage,
+                    "summary": m.summary,
+                    "s2_observation": m.s2_observation,
+                    "screenshot_ref": m.screenshot_ref,
+                }
+                for m in ws.milestones
+            ],
+            "lower_kept_refs": [
+                cleaned_body[mi].parts[pi].image_ref
+                for mi, pi in sorted(keep_lower)
+                if cleaned_body[mi].parts[pi].image_ref
+            ],
+            "guardrail_warning": ws.guardrail_warning,
+        }
+
         return prefix + upper_messages + cleaned_body + [working_tail_msg]

@@ -160,10 +160,11 @@ def test_walk_skill_visual_servos_handles_inline_popup_and_dual_gate_arrives() -
         waypoint_tick_ms=10,
         max_waypoint_ticks=15,
     )
+    tracer = EventTracer()
     res = asyncio.run(
         run_subloop(
             ctrl,
-            tracer=EventTracer(),
+            tracer=tracer,
             parent_span_id=None,
             cancel=CancellationToken(),
             max_steps=8,
@@ -176,6 +177,18 @@ def test_walk_skill_visual_servos_handles_inline_popup_and_dual_gate_arrives() -
     assert ctrl.memory.subactions_completed >= 1
     assert len(scrcpy.taps) == 1
     assert sensor.cond_calls >= 1
+    # Structured Jev I/O & tap_norm metadata emitted on subloop.step for Trace Inspector overlays
+    step_events = [e for e in tracer.events if e.type == "subloop.step"]
+    assert any(
+        isinstance(e.payload.get("metadata", {}).get("jev"), dict)
+        and e.payload["metadata"]["jev"]["output"].get("target_box") is not None
+        for e in step_events
+    )
+    assert any(
+        isinstance(e.payload.get("metadata", {}).get("decision"), dict)
+        and e.payload["metadata"]["decision"].get("tap_norm") == [0.5, 0.86]
+        for e in step_events
+    )
 
 
 def test_walk_skill_does_not_exit_early_when_offscreen_target_never_seen_near() -> None:

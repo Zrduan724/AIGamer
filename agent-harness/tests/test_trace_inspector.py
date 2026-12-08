@@ -38,6 +38,24 @@ def test_extract_and_render_trajectory_with_dx_dy_and_angle_fallback(tmp_path: P
                     "stop_reason": "tool_use",
                     "thinking": "Doorway is to the east at x=0.70.",
                     "text": "先向东走出病房门洞进入主走廊。",
+                    "context_snapshot": {
+                        "scene": "clinic_indoor",
+                        "active_segment_start_event_idx": 0,
+                        "plan": [{"id": "step_1", "title": "Collect coins", "status": "in_progress", "notes": ""}],
+                        "milestones": [
+                            {
+                                "milestone_id": 1,
+                                "trigger": "initial",
+                                "scene": "clinic_indoor",
+                                "stage": "initial_observe",
+                                "summary": "Initial clinic view",
+                                "s2_observation": "Corridor east",
+                                "screenshot_ref": "blobs/nonexistent.jpg",
+                            }
+                        ],
+                        "lower_kept_refs": [],
+                        "guardrail_warning": "",
+                    },
                     "tool_calls": ["run_navigation_controller"],
                     "tool_call_details": [
                         {
@@ -181,3 +199,5 @@ def test_extract_and_render_trajectory_with_dx_dy_and_angle_fallback(tmp_path: P
     assert "Doorway is to the east at x=0.70." in html_text
     assert "先向东走出病房门洞进入主走廊。" in html_text
     assert "target_x_norm" in html_text
+    assert "Initial clinic view" in html_text
+    assert "Collect coins" in html_text

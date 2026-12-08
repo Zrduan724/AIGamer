@@ -276,6 +276,62 @@ class TacticalController(SubLoopExecutor):
             )
         )
 
+    @staticmethod
+    def _box_dict(
+        box_norm: tuple[float, float, float, float] | None,
+        confidence: float,
+    ) -> dict[str, float] | None:
+        if box_norm is None:
+            return None
+        return {
+            "left": round(float(box_norm[0]), 4),
+            "top": round(float(box_norm[1]), 4),
+            "right": round(float(box_norm[2]), 4),
+            "bottom": round(float(box_norm[3]), 4),
+            "confidence": round(float(confidence), 3),
+        }
+
+    def _build_jev_meta(
+        self,
+        *,
+        action: str,
+        action_confidence: float = 0.0,
+        loc: Any | None = None,
+        pop: Any | None = None,
+        cond: Any | None = None,
+        dir_read: Any | None = None,
+    ) -> dict[str, Any]:
+        target_box = self._box_dict(loc.box_norm, loc.confidence) if loc is not None else None
+        popup_box = (
+            self._box_dict(getattr(pop, "close_box_norm", None), pop.close_confidence)
+            if pop is not None
+            else None
+        )
+        return {
+            "input": {
+                "skill": self._skill,
+                "has_start_image": self.memory.start_frame_jpeg is not None,
+                "has_compass_image": dir_read is not None,
+                "tactical_state": self.memory.to_policy_dict(),
+            },
+            "output": {
+                "action": action,
+                "action_confidence": round(float(action_confidence), 3),
+                "action_probabilities": {},
+                "goal_completed_prob": round(float(cond.prob), 3) if cond is not None else 0.0,
+                "target_visible_prob": round(float(loc.visible_prob), 3) if loc is not None else 0.0,
+                "popup_blocking_prob": round(float(pop.blocking_prob), 3) if pop is not None else 0.0,
+                "target_box": target_box,
+                "popup_close_box": popup_box,
+                "explore_direction": getattr(dir_read, "direction", None),
+                "explore_direction_probabilities": (
+                    {str(k): round(float(v), 3) for k, v in (dir_read.probabilities or {}).items()}
+                    if dir_read is not None
+                    else {}
+                ),
+            },
+        }
+
     async def _dismiss_popup_if_present(
         self,
         frame_bgr: np.ndarray,
@@ -336,7 +392,20 @@ class TacticalController(SubLoopExecutor):
             action=f"dismiss_popup({tx},{ty})",
             reason=f"popup_prob={pop.blocking_prob:.2f}",
             timings_ms={"decide_ms": pop.decide_ms},
-            metadata={"frame_ref": frame_ref, "tap_px": [tx, ty], "skill": self._skill},
+            metadata={
+                "frame_ref": frame_ref,
+                "tap_px": [tx, ty],
+                "skill": self._skill,
+                "jev": self._build_jev_meta(
+                    action="dismiss_popup",
+                    action_confidence=pop.close_confidence or pop.blocking_prob,
+                    pop=pop,
+                ),
+                "decision": {
+                    "kind": "dismiss_popup",
+                    "tap_norm": [round(float(tap_norm[0]), 4), round(float(tap_norm[1]), 4)],
+                },
+            },
         )
 
     # ------------------------------------------------------------------ #
@@ -497,7 +566,16 @@ class TacticalController(SubLoopExecutor):
                     action="done",
                     reason=reason,
                     timings_ms={"decide_ms": loc.decide_ms + cond.decide_ms},
-                    metadata={"frame_ref": frame_ref, "net_px": round(net_total_px, 1)},
+                    metadata={
+                        "frame_ref": frame_ref,
+                        "net_px": round(net_total_px, 1),
+                        "jev": self._build_jev_meta(
+                            action="done",
+                            action_confidence=cond.prob,
+                            loc=loc,
+                            cond=cond,
+                        ),
+                    },
                 )
 
         # 1e. Decide next waypoint: either visual-servo straight to visible box, OR pick open direction (bounded by 2-strike)
@@ -505,6 +583,7 @@ class TacticalController(SubLoopExecutor):
         waypoints: list[tuple[float, float]] | None = None
         intended_dir = ""
         source = ""
+        dir_read: Any | None = None
 
         if box_valid and loc.center_norm is not None:
             cx = max(0.06, min(0.94, loc.center_norm[0]))
@@ -528,7 +607,11 @@ class TacticalController(SubLoopExecutor):
                     action="escalate",
                     reason=reason,
                     timings_ms={"decide_ms": loc.decide_ms},
-                    metadata={"frame_ref": frame_ref, "blocked": list(blocked_set)},
+                    metadata={
+                        "frame_ref": frame_ref,
+                        "blocked": list(blocked_set),
+                        "jev": self._build_jev_meta(action="escalate", loc=loc),
+                    },
                 )
             dir_read = await self.policy.pick_open_direction(
                 frame_bgr,
@@ -540,7 +623,17 @@ class TacticalController(SubLoopExecutor):
             if dir_read.direction is None:
                 reason = f"no_open_direction(blocked={list(blocked_set)})"
                 self._record_step(step_index, kind="escalate", decide_ms=loc.decide_ms + dir_read.decide_ms, status="escalate", reason=reason)
-                return SubLoopStepOutcome(status="escalate", action="escalate", reason=reason)
+                return SubLoopStepOutcome(
+                    status="escalate",
+                    action="escalate",
+                    reason=reason,
+                    timings_ms={"decide_ms": loc.decide_ms + dir_read.decide_ms},
+                    metadata={
+                        "frame_ref": frame_ref,
+                        "blocked": list(blocked_set),
+                        "jev": self._build_jev_meta(action="escalate", loc=loc, dir_read=dir_read),
+                    },
+                )
             intended_dir = dir_read.direction
             waypoints = [
                 _direction_to_screen_point(
@@ -550,6 +643,13 @@ class TacticalController(SubLoopExecutor):
                 )
             ]
             source = "open_direction_probe"
+
+        jev_meta = self._build_jev_meta(
+            action=source,
+            action_confidence=(dir_read.confidence if dir_read is not None else loc.confidence),
+            loc=loc,
+            dir_read=dir_read,
+        )
 
         # Execute leg via 25 Hz WaypointWalkController
         wp_status, wp_reason, wp_meta = await self._run_waypoint_leg(
@@ -564,7 +664,12 @@ class TacticalController(SubLoopExecutor):
         if wp_meta.get("popup"):
             self.memory.subactions_completed += 1
             self._record_step(step_index, kind="walk_polyline", decide_ms=loc.decide_ms, status="continue", reason="walk_popup_interrupt")
-            return SubLoopStepOutcome(status="continue", action="walk_interrupted_by_popup", reason=wp_reason, metadata=wp_meta)
+            return SubLoopStepOutcome(
+                status="continue",
+                action="walk_interrupted_by_popup",
+                reason=wp_reason,
+                metadata={"frame_ref": frame_ref, "jev": jev_meta, **wp_meta},
+            )
 
         if wp_status == "escalated" or net_leg_px < 8.0:
             # Only count a real strike when the leg failed to make meaningful progress (< 35px);
@@ -601,7 +706,7 @@ class TacticalController(SubLoopExecutor):
                     status="escalate",
                     action="escalate",
                     reason=reason,
-                    metadata={"frame_ref": frame_ref, "suggested_tap_norm": loc.center_norm},
+                    metadata={"frame_ref": frame_ref, "suggested_tap_norm": loc.center_norm, "jev": jev_meta},
                 )
             if self.memory.obstacle_strikes >= self.task.max_obstacle_strikes:
                 reason = f"two_strike_obstacle_limit(strikes={self.memory.obstacle_strikes}, last={wp_reason})"
@@ -610,7 +715,7 @@ class TacticalController(SubLoopExecutor):
                     status="escalate",
                     action="escalate",
                     reason=reason,
-                    metadata={"frame_ref": frame_ref, **wp_meta},
+                    metadata={"frame_ref": frame_ref, "jev": jev_meta, **wp_meta},
                 )
         else:
             self.memory.obstacle_strikes = 0
@@ -633,8 +738,8 @@ class TacticalController(SubLoopExecutor):
             status="continue",
             action=f"walk_polyline({len(waypoints)}pts)",
             reason=f"{source}:{wp_reason}",
-            timings_ms={"decide_ms": loc.decide_ms},
-            metadata={"frame_ref": frame_ref, **wp_meta},
+            timings_ms={"decide_ms": loc.decide_ms + (dir_read.decide_ms if dir_read is not None else 0)},
+            metadata={"frame_ref": frame_ref, "jev": jev_meta, **wp_meta},
         )
 
     # ------------------------------------------------------------------ #
@@ -669,14 +774,26 @@ class TacticalController(SubLoopExecutor):
                     action="done",
                     reason=reason,
                     timings_ms={"decide_ms": pop.decide_ms},
-                    metadata={"frame_ref": frame_ref},
+                    metadata={
+                        "frame_ref": frame_ref,
+                        "jev": self._build_jev_meta(
+                            action="done",
+                            action_confidence=1.0 - pop.blocking_prob,
+                            pop=pop,
+                        ),
+                    },
                 )
 
         self._clean_popup_streak = 0
         if self.memory.popups_dismissed >= self.task.max_popup_dismissals:
             reason = f"popup_dismiss_cap_reached({self.memory.popups_dismissed})"
             self._record_step(step_index, kind="escalate", decide_ms=pop.decide_ms, status="escalate", reason=reason)
-            return SubLoopStepOutcome(status="escalate", action="escalate", reason=reason)
+            return SubLoopStepOutcome(
+                status="escalate",
+                action="escalate",
+                reason=reason,
+                metadata={"frame_ref": frame_ref, "jev": self._build_jev_meta(action="escalate", pop=pop)},
+            )
 
         tap_norm = (
             pop.close_center_norm
@@ -697,7 +814,20 @@ class TacticalController(SubLoopExecutor):
             if self.memory.consecutive_stalls >= 3:
                 reason = f"popup_dismiss_stuck_at({tx},{ty})"
                 self._record_step(step_index, kind="escalate", decide_ms=pop.decide_ms, status="escalate", reason=reason)
-                return SubLoopStepOutcome(status="escalate", action="escalate", reason=reason)
+                return SubLoopStepOutcome(
+                    status="escalate",
+                    action="escalate",
+                    reason=reason,
+                    metadata={
+                        "frame_ref": frame_ref,
+                        "tap_px": [tx, ty],
+                        "jev": self._build_jev_meta(action="escalate", pop=pop),
+                        "decision": {
+                            "kind": "dismiss_popup",
+                            "tap_norm": [round(float(tap_norm[0]), 4), round(float(tap_norm[1]), 4)],
+                        },
+                    },
+                )
         else:
             self.memory.consecutive_stalls = 0
 
@@ -715,7 +845,19 @@ class TacticalController(SubLoopExecutor):
             action=f"dismiss_popup({tx},{ty})",
             reason=f"popup_prob={pop.blocking_prob:.2f}",
             timings_ms={"decide_ms": pop.decide_ms},
-            metadata={"frame_ref": frame_ref, "tap_px": [tx, ty]},
+            metadata={
+                "frame_ref": frame_ref,
+                "tap_px": [tx, ty],
+                "jev": self._build_jev_meta(
+                    action="dismiss_popup",
+                    action_confidence=pop.close_confidence or pop.blocking_prob,
+                    pop=pop,
+                ),
+                "decision": {
+                    "kind": "dismiss_popup",
+                    "tap_norm": [round(float(tap_norm[0]), 4), round(float(tap_norm[1]), 4)],
+                },
+            },
         )
 
     # ------------------------------------------------------------------ #
@@ -737,7 +879,13 @@ class TacticalController(SubLoopExecutor):
             if cond.satisfied or self.memory.structural_changes >= 1:
                 reason = f"scroll_and_tap_completed(cond={cond.prob:.2f})"
                 self._record_step(step_index, kind="done", decide_ms=cond.decide_ms, status="done", reason=reason)
-                return SubLoopStepOutcome(status="done", action="done", reason=reason)
+                return SubLoopStepOutcome(
+                    status="done",
+                    action="done",
+                    reason=reason,
+                    timings_ms={"decide_ms": cond.decide_ms},
+                    metadata={"frame_ref": frame_ref, "jev": self._build_jev_meta(action="done", action_confidence=cond.prob, cond=cond)},
+                )
 
         loc = await self.policy.locate_box(
             frame_bgr,
@@ -748,7 +896,12 @@ class TacticalController(SubLoopExecutor):
         if not self.task.allow_risky_targets and loc.risky_prob >= 0.72:
             reason = f"risky_target_blocked(risk={loc.risky_prob:.2f})"
             self._record_step(step_index, kind="escalate", decide_ms=loc.decide_ms, status="escalate", reason=reason)
-            return SubLoopStepOutcome(status="escalate", action="escalate", reason=reason)
+            return SubLoopStepOutcome(
+                status="escalate",
+                action="escalate",
+                reason=reason,
+                metadata={"frame_ref": frame_ref, "jev": self._build_jev_meta(action="escalate", loc=loc)},
+            )
 
         if loc.visible and loc.center_norm is not None and loc.confidence >= self.task.min_box_confidence:
             tx, ty = self._norm_to_px(*loc.center_norm)
@@ -770,13 +923,26 @@ class TacticalController(SubLoopExecutor):
                 action=f"tap({tx},{ty})",
                 reason="found_and_tapped",
                 timings_ms={"decide_ms": loc.decide_ms},
-                metadata={"frame_ref": frame_ref, "tap_px": [tx, ty]},
+                metadata={
+                    "frame_ref": frame_ref,
+                    "tap_px": [tx, ty],
+                    "jev": self._build_jev_meta(action="tap_target", action_confidence=loc.confidence, loc=loc),
+                    "decision": {
+                        "kind": "tap_target",
+                        "tap_norm": [round(float(loc.center_norm[0]), 4), round(float(loc.center_norm[1]), 4)],
+                    },
+                },
             )
 
         if self.memory.scroll_attempts >= self.task.max_scroll_attempts:
             reason = f"scroll_item_not_found_after_{self.memory.scroll_attempts}_scrolls"
             self._record_step(step_index, kind="escalate", decide_ms=loc.decide_ms, status="escalate", reason=reason)
-            return SubLoopStepOutcome(status="escalate", action="escalate", reason=reason)
+            return SubLoopStepOutcome(
+                status="escalate",
+                action="escalate",
+                reason=reason,
+                metadata={"frame_ref": frame_ref, "jev": self._build_jev_meta(action="escalate", loc=loc)},
+            )
 
         detail = await self._scroll("scroll_down")
         self.memory.scroll_attempts += 1
@@ -788,7 +954,12 @@ class TacticalController(SubLoopExecutor):
             if self._scroll_no_effect_streak >= self.task.same_action_no_effect_limit:
                 reason = "scroll_not_scrollable_stopped_fast"
                 self._record_step(step_index, kind="escalate", decide_ms=loc.decide_ms, status="escalate", reason=reason)
-                return SubLoopStepOutcome(status="escalate", action="escalate", reason=reason)
+                return SubLoopStepOutcome(
+                    status="escalate",
+                    action="escalate",
+                    reason=reason,
+                    metadata={"frame_ref": frame_ref, "jev": self._build_jev_meta(action="escalate", loc=loc)},
+                )
         else:
             self._scroll_no_effect_streak = 0
 
@@ -798,7 +969,10 @@ class TacticalController(SubLoopExecutor):
             action=detail,
             reason="scrolling_to_find_target",
             timings_ms={"decide_ms": loc.decide_ms},
-            metadata={"frame_ref": frame_ref},
+            metadata={
+                "frame_ref": frame_ref,
+                "jev": self._build_jev_meta(action="scroll_down", loc=loc),
+            },
         )
 
     # ------------------------------------------------------------------ #
@@ -842,7 +1016,10 @@ class TacticalController(SubLoopExecutor):
                 action="done",
                 reason=reason,
                 timings_ms={"decide_ms": cond.decide_ms},
-                metadata={"frame_ref": frame_ref},
+                metadata={
+                    "frame_ref": frame_ref,
+                    "jev": self._build_jev_meta(action="done", action_confidence=cond.prob, cond=cond),
+                },
             )
 
         pop_outcome = await self._dismiss_popup_if_present(
@@ -877,7 +1054,12 @@ class TacticalController(SubLoopExecutor):
                     action="done",
                     reason=reason,
                     timings_ms={"decide_ms": cond.decide_ms + pop.decide_ms},
-                    metadata={"frame_ref": frame_ref},
+                    metadata={
+                        "frame_ref": frame_ref,
+                        "jev": self._build_jev_meta(
+                            action="done", action_confidence=cond.prob, pop=pop, cond=cond
+                        ),
+                    },
                 )
 
         await asyncio.sleep(max(0.8, self.task.settle_delay_s))
@@ -894,7 +1076,10 @@ class TacticalController(SubLoopExecutor):
             action="wait",
             reason=f"cond_prob={cond.prob:.2f}",
             timings_ms={"decide_ms": cond.decide_ms},
-            metadata={"frame_ref": frame_ref},
+            metadata={
+                "frame_ref": frame_ref,
+                "jev": self._build_jev_meta(action="wait", action_confidence=cond.prob, cond=cond),
+            },
         )
 
     # ------------------------------------------------------------------ #

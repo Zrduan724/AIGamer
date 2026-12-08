@@ -20,6 +20,7 @@ import asyncio
 import json
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,9 +93,18 @@ async def run_live_autonomous(
     active_profile = load_game_profile(profile_arg)
     jev = JevDecisionClient()
 
-    run_dir = ROOT / "runs" / "autonomous_s2"
+    session = Session(domain=active_profile.domain_name, task=task)
+    if min_duration_s > 0:
+        session.state["min_run_seconds"] = float(min_duration_s)
+
+    base_dir = ROOT / "runs" / "autonomous_s2"
+    run_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_dir = base_dir / f"{run_stamp}_{session.session_id}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    db_path = base_dir / "memory.db"
+
     blob_store = BlobStore(run_dir / "blobs")
-    session_store = SessionStore(run_dir / "memory.db")
+    session_store = SessionStore(db_path)
     episodic_mem = EpisodicPlaybookMemory(session_store)
     sash_mgr = SashMemoryManager(max_upper_milestones=6, max_lower_frames=4)
     topo_mem = SemanticTopologyMemory(profile=active_profile)
@@ -102,7 +112,8 @@ async def run_live_autonomous(
     with ScrcpyClient(serial=serial, max_size=1080, max_fps=30) as scrcpy:
         print(
             f"[OK] Connected {scrcpy.device_name} ({scrcpy.screen_width}x{scrcpy.screen_height}) | "
-            f"Profile={active_profile.game_id} | System2={model_name} | System1={jev.model}"
+            f"Profile={active_profile.game_id} | System2={model_name} | System1={jev.model} | "
+            f"RunDir={run_dir}"
         )
         await asyncio.sleep(0.35)
 
@@ -153,9 +164,6 @@ async def run_live_autonomous(
                 blob_root=blob_store.root_dir,
             )
 
-        session = Session(domain=domain.name, task=task)
-        if min_duration_s > 0:
-            session.state["min_run_seconds"] = float(min_duration_s)
         budget = Budget(
             max_steps=max_steps,
             max_wall_seconds=timeout_s,
@@ -234,7 +242,7 @@ async def run_live_autonomous(
             encoding="utf-8",
         )
         print(f"[OK] Saved full trace -> {trace_out}")
-        insp_html = render_trace_inspector_html(trace_out, db_path=run_dir / "memory.db")
+        insp_html = render_trace_inspector_html(trace_out, db_path=db_path)
         print(f"[OK] Rendered unified trace inspector HTML -> {insp_html}")
 
 

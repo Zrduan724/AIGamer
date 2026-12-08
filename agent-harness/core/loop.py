@@ -78,6 +78,7 @@ async def run_agent(
                 session.step = step_num
 
                 messages = context_builder.build(session, memory_context=memory_context)
+                context_snapshot = session.state.pop("_last_context_snapshot", None)
                 response = await model.generate(
                     messages=messages,
                     tools=tool_runtime.registry.schemas(),
@@ -87,26 +88,27 @@ async def run_agent(
                 active_budget.record(response.usage)
                 session.append_model_response(response)
 
-                tracer.emit(
-                    "model.completed",
-                    parent_span_id=root_span.id,
-                    step=step_num,
-                    model=response.model_name,
-                    duration_ms=response.latency_ms,
-                    input_tokens=response.usage.input_tokens,
-                    output_tokens=response.usage.output_tokens,
-                    cached_input_tokens=response.usage.cached_input_tokens,
-                    cost_usd=response.usage.cost_usd,
-                    stop_reason=response.stop_reason,
-                    tool_calls=[c.name for c in response.tool_calls],
-                    tool_call_details=[
+                model_payload: dict[str, Any] = {
+                    "step": step_num,
+                    "model": response.model_name,
+                    "duration_ms": response.latency_ms,
+                    "input_tokens": response.usage.input_tokens,
+                    "output_tokens": response.usage.output_tokens,
+                    "cached_input_tokens": response.usage.cached_input_tokens,
+                    "cost_usd": response.usage.cost_usd,
+                    "stop_reason": response.stop_reason,
+                    "tool_calls": [c.name for c in response.tool_calls],
+                    "tool_call_details": [
                         {"id": c.id, "name": c.name, "arguments": c.arguments}
                         for c in response.tool_calls
                     ],
-                    thinking=response.thinking,
-                    text=response.text,
-                    text_preview=response.text[:160],
-                )
+                    "thinking": response.thinking,
+                    "text": response.text,
+                    "text_preview": response.text[:160],
+                }
+                if context_snapshot is not None:
+                    model_payload["context_snapshot"] = context_snapshot
+                tracer.emit("model.completed", parent_span_id=root_span.id, **model_payload)
 
                 if not response.tool_calls:
                     ws = session.state.get("sash_working_state") or {}
