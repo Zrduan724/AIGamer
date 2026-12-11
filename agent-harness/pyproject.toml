@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agent-harness"
-version = "0.2.0"
-description = "Lightweight, modular Agent Harness with Dynamic Visual Controller for game agents and general multi-domain agents."
+version = "0.3.0"
+description = "Dual-system autonomous mobile game & multi-domain Agent Harness (S2 Planner + SASH 4-Layer Memory + Code-Driven S1 + Jev/scrcpy)."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -17,7 +17,6 @@ dependencies = [
 [project.optional-dependencies]
 llm = [
     "openai>=1.40",
-    "anthropic>=0.34",
 ]
 device = [
     "adbutils>=2.8",

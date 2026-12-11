@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from domains.game.controller.jev_client import JevBox, JevDecisionClient
+from domains.game.controller.jev_client import JevDecisionClient
 from domains.game.controller.tactical_policy import (
     JevVisualSensor,
     TacticalTaskSpec,
@@ -41,6 +41,15 @@ def test_skill_resolution_maps_modes_and_explicit_skills() -> None:
             mode="spatial",
         ).resolved_skill()
         == "walk_to_target"
+    )
+    assert (
+        TacticalTaskSpec(
+            objective="Walk up corridor",
+            target_description="corridor",
+            completion_criteria="at upper hall",
+            waypoints=[(0.52, 0.25)],
+        ).resolved_skill()
+        == "walk_waypoints"
     )
     assert (
         TacticalTaskSpec(

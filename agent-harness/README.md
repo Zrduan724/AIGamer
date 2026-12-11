@@ -1,38 +1,46 @@
-# Agent Harness Research Project v0.2
+# Agent Harness
 
-自主构建的轻量、可控、领域解耦的 **Agent Harness**，严格按照 `docs/agent_harness_research_project_v2.html` 与 `docs/system_one_game_controller.html` 实现，覆盖从 Phase 1（Minimal Core）到 Phase 7（多领域通用化验证）的完整架构与闭环。
+面向真实 Android 手游与多领域任务的双系统 **Agent Harness**：System Two 战略规划 + 4 层 SASH 记忆 + 代码驱动 System One 技能状态机 + `scrcpy` 25 Hz 虚拟摇杆与光流闭环。
 
-## 架构概览
+## 目录结构
 
-- **Agent Core（领域无关微内核）**：`core/loop.py`、`core/subloop.py`、`core/budget.py`、`core/context.py`、`core/session.py`、`core/events.py`、`core/domain.py`
-- **Unified Model Adapter**：`models/base.py`、`models/llm/scripted.py`、`models/llm/openai_adapter.py`
-- **Tool Runtime**：`tools/registry.py`、`tools/runtime.py`、`tools/errors.py`（三类错误语义）、`tools/permissions.py`（权限护栏）
-- **Game Domain Extension**：`domains/game/`（`env/`、`perception/`、`controller/`、`tools/`、`policies/`、`instructions/`、`knowledge/`）
-- **Coding Domain Extension（Phase 7 验证）**：`domains/coding/domain.py`（零改动 `core/loop.py` 复用同一内核与权限框架）
-- **Storage & Observability**：`storage/blob_store.py`、`storage/trace_store.py`、`storage/session_store.py`、`evals/trace_viewer.py`
-- **Evaluation & Regression**：`evals/offline_frames/dataset.py`（24 帧静态离线单步回归集）、`evals/runner.py`（Navigate POC A/B 评测 + 自动失败归因）
+- **微内核 (`core/`)**：`loop.py`、`subloop.py`、`budget.py`、`context.py`、`session.py`、`events.py`、`domain.py`
+- **模型适配器 (`models/`)**：`base.py`、`llm/anthropic_adapter.py`、`llm/openai_adapter.py`、`llm/scripted.py`
+- **工具运行时 (`tools/`)**：`registry.py`、`runtime.py`、`errors.py`（validation / transient / fatal）、`permissions.py`、`schema.py`
+- **游戏域 (`domains/game/`)**：
+  - `domain.py` / `profile.py` / `profiles/*.yaml`（可插拔游戏配置：`last_asylum`、`generic`）
+  - `controller/`：`tactical_controller.py`（4 种代码技能闭环）、`tactical_policy.py`（`VisualSensor` / `JevVisualSensor`）、`jev_client.py`、`waypoint_controller.py`（25 Hz 摇杆 + LK 光流）
+  - `memory/`：`sash_memory.py`（Upper/Lower SASH + Sawtooth 重置 + 感知防卡死）、`topology_memory.py`（场景拓扑 + SQLite 经验回放）
+  - `env/`：`scrcpy_client.py`、`joystick_driver.py`、`screen_recorder.py`、`capture.py`、`android.py`
+  - `perception/motion.py`、`instructions/prompts.py`、`policies/rules.py`、`tools/controller_tools.py`
+- **编程域 (`domains/coding/domain.py`)**：复用同一套 `core/`、`ToolRuntime` 与 `PermissionPolicy`
+- **存储与观测 (`storage/`、`evals/`)**：`blob_store.py`、`session_store.py`、`trace_store.py`、`evals/trace_inspector.py`
 
 ## 快速运行
 
 ```powershell
 cd agent-harness
 
-# 1. 运行全量 7 阶段自动化测试
+# 1. 运行全量自动化测试
 .\.venv\Scripts\python.exe -m pytest -v
 
-# 2. 运行双系统游戏 Agent（带弹窗恢复，并自动生成静态 HTML Trace 回放页）
-.\.venv\Scripts\python.exe main.py run-game --mode dual --sector -1 --popup
+# 2. 运行实机自主游戏 Agent（连接 Android 真机 + scrcpy）
+.\.venv\Scripts\python.exe scripts/run_autonomous_agent.py `
+  --serial XPL4C19B28007420 `
+  --profile last_asylum `
+  --task "进入诊所收集铜币，处理弹窗后返回主城"
 
-# 3. 运行 Phase 3 24 帧离线单步回归评测
-.\.venv\Scripts\python.exe main.py eval-offline --rebuild
-
-# 4. 运行 Phase 6 Navigate POC A/B 对比（Pure System Two vs Dual-System Visual Controller）
-.\.venv\Scripts\python.exe main.py eval-poc
-
-# 5. 运行 Phase 7 第二领域（Coding Domain）验证内核通用性
+# 3. 也可以通过统一 CLI 入口运行游戏 / 编程域 / 生成 Trace Inspector
+.\.venv\Scripts\python.exe main.py run-game --serial XPL4C19B28007420
 .\.venv\Scripts\python.exe main.py run-coding
+.\.venv\Scripts\python.exe main.py view-trace runs/autonomous_s2 --all --external-assets
 ```
+
+## 关键环境变量（`agent-harness/.env`）
+
+- `TYPESAFE_API_KEY`：System One Jev API 密钥
+- `SYSTEM2_API_KEY` / `SYSTEM2_BASE_URL` / `SYSTEM2_MODEL`：System Two 多模态模型配置
 
 ## 开发日志
 
-完整实现过程、问题排查与实测数据见 [`DEVLOG.md`](./DEVLOG.md)。
+迭代记录、问题诊断与实机测试结果见 [`DEVLOG.md`](./DEVLOG.md)。

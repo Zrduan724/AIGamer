@@ -1,1 +1,1 @@
-"""Game Domain extension: Android/Simulated Env, Perception & Grounding, Dynamic Visual Controller, Policies."""
+"""Game Domain extension: scrcpy/joystick driver, motion perception, SASH memory, and System One controllers."""

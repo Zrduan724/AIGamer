@@ -1,1 +1,1 @@
-"""Game domain context policies and high-risk action guardrails."""
+"""Game domain high-risk action permission guardrails."""

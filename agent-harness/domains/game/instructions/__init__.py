@@ -1,1 +1,1 @@
-"""Static instructions & game domain knowledge seeds."""
+"""System Two dynamic prompt builder."""

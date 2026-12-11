@@ -1,1 +1,1 @@
-"""Dynamic Visual Controller (System One SubLoop, Specification, Decision Model, Two-Tier Verifier)."""
+"""System One controllers: JevClient, VisualSensor, WaypointWalkController, and TacticalController."""

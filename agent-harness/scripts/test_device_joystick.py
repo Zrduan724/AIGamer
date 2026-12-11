@@ -9,7 +9,7 @@ Usage:
   python scripts/test_device_joystick.py --serial XPL4C19B28007420 --mode square --leg-seconds 1.2
 
   # 3. Verify MotionStateEstimator & popup interrupt detector on a recorded gameplay video:
-  python scripts/test_device_joystick.py --mode replay-video --video "D:\ChromeDownload\4 诊所挂机奖励.mp4"
+  python scripts/test_device_joystick.py --mode replay-video --video path/to/recording.mp4
 """
 
 from __future__ import annotations
@@ -152,7 +152,7 @@ def main() -> None:
     )
     parser.add_argument("--leg-seconds", type=float, default=1.2)
     parser.add_argument("--strength", type=float, default=0.85)
-    parser.add_argument("--video", default=r"D:\ChromeDownload\4 诊所挂机奖励.mp4")
+    parser.add_argument("--video", default=None, help="Path to MP4 recording for --mode replay-video")
     args = parser.parse_args()
 
     if args.mode == "benchmark":
@@ -160,6 +160,8 @@ def main() -> None:
     elif args.mode == "square":
         run_square_walk(args.serial, args.leg_seconds, args.strength)
     elif args.mode == "replay-video":
+        if not args.video:
+            parser.error("--video is required when --mode replay-video")
         run_replay_video(args.video)
 
 

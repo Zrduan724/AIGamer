@@ -10,13 +10,12 @@ import numpy as np
 from core.budget import Budget, CancellationToken
 from core.events import EventTracer
 from core.subloop import run_subloop
-from domains.game.controller.jev_client import JevBox, JevDecisionClient
+from domains.game.controller.jev_client import JevDecisionClient
 from domains.game.controller.tactical_controller import TacticalController
 from domains.game.controller.tactical_policy import (
     BoxLocateReading,
     ConditionCheckReading,
     JevVisualSensor,
-    LocalTaskMemory,
     OpenDirectionReading,
     PopupCheckReading,
     TacticalTaskSpec,
@@ -238,6 +237,141 @@ def test_walk_skill_does_not_exit_early_when_offscreen_target_never_seen_near() 
     # Must have kept exploring through steps 1 & 2 instead of exiting falsely after step 1
     assert res.steps == 3
     assert "dual_gate_arrived" in res.reason
+
+
+def test_walk_skill_dwell_pad_never_false_completes_on_disappearing_spurious_box() -> None:
+    """
+    Regression guard for sess_80ee7a1da6:
+    1) A low-visible_prob (<0.45) box near the avatar must NOT set `ever_saw_target_near` or trigger
+       `picked_up_and_gone` in the same step.
+    2) Persistent floor pads (`dwell_seconds > 0`, e.g. 药膳师 recruit pad) must NEVER complete via
+       `picked_up_and_gone` even if a previously seen box later drops out of view.
+    """
+    scrcpy = _SimScrcpy(shift_per_read=(-25, 0))
+    sensor = _ScriptedSensor(
+        boxes=[
+            # Step 1: genuinely visible box within 110px (at ~0.58, 0.50 -> ~40px? wait: 0.65 -> ~74px)
+            BoxLocateReading(True, 0.85, (0.60, 0.46, 0.70, 0.54), (0.65, 0.50), 0.85, 0.01, 40),
+            # Step 2: box temporarily missed (`visible_prob=0.12`) -> still must NOT exit via near_pickup!
+            BoxLocateReading(False, 0.12, (0.48, 0.48, 0.54, 0.52), (0.51, 0.50), 0.70, 0.01, 40),
+            # Step 3: arrives right on pad (`dist <= 42px`) + cond satisfied
+            BoxLocateReading(True, 0.94, (0.48, 0.48, 0.54, 0.52), (0.51, 0.50), 0.92, 0.01, 40),
+        ],
+        directions=[
+            OpenDirectionReading("move_N", 0.85, {"move_N": 0.85}, 40),
+        ],
+        conditions=[ConditionCheckReading(True, 0.92, 40)],
+    )
+    ctrl = TacticalController(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        policy=sensor,
+        task=TacticalTaskSpec(
+            objective="Stand on 药膳师 recruit pad",
+            target_description="药膳师 450 pad",
+            completion_criteria="recruit panel opened",
+            skill="walk_to_target",
+            dwell_seconds=0.05,
+            settle_delay_s=0.01,
+        ),
+        waypoint_tick_ms=10,
+        max_waypoint_ticks=12,
+    )
+    res = asyncio.run(
+        run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=6,
+            timeout_seconds=10.0,
+        )
+    )
+    assert res.status == "success"
+    assert res.steps == 3
+    assert "near_pickup=False" in res.reason
+
+
+def test_walk_waypoints_executes_polyline_with_popup_guard_without_jev_pathfinding() -> None:
+    """
+    S2-planned `walk_waypoints` walks the polyline directly at 25 Hz, handles inline popups via S1-A
+    `check_popup`, and returns cleanly without calling `locate_box` or `pick_open_direction`.
+    """
+    scrcpy = _SimScrcpy(shift_per_read=(-25, 0), popup_on_reads={3})
+    sensor = _ScriptedSensor(
+        popups=[
+            PopupCheckReading(False, 0.04, None, 0.0, 40),
+            PopupCheckReading(True, 0.94, (0.50, 0.86), 0.90, 40),
+            PopupCheckReading(False, 0.04, None, 0.0, 40),
+        ],
+    )
+    ctrl = TacticalController(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        policy=sensor,
+        task=TacticalTaskSpec(
+            objective="Walk into 药膳厅 through east doorway",
+            target_description="药膳师 pad",
+            completion_criteria="arrived on pad",
+            skill="walk_waypoints",
+            waypoints=[(0.72, 0.50)],
+            dwell_seconds=0.02,
+            settle_delay_s=0.01,
+        ),
+        waypoint_tick_ms=10,
+        max_waypoint_ticks=15,
+    )
+    res = asyncio.run(
+        run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=6,
+            timeout_seconds=10.0,
+        )
+    )
+    assert res.status == "success"
+    assert sensor.box_calls == 0
+    assert sensor.dir_calls == 0
+    assert ctrl.memory.popups_dismissed == 1
+
+
+def test_walk_to_target_escalates_fast_when_offscreen_probes_exhausted() -> None:
+    """Bounded `max_offscreen_probes` stops blind corridor wandering early and hands back to S2."""
+    scrcpy = _SimScrcpy(shift_per_read=(-25, 0))
+    sensor = _ScriptedSensor(
+        boxes=[BoxLocateReading(False, 0.12, None, None, 0.0, 0.0, 40)],
+        directions=[
+            OpenDirectionReading("move_N", 0.85, {"move_N": 0.85}, 40),
+            OpenDirectionReading("move_S", 0.85, {"move_S": 0.85}, 40),
+        ],
+    )
+    ctrl = TacticalController(
+        scrcpy_client=scrcpy,  # type: ignore[arg-type]
+        policy=sensor,
+        task=TacticalTaskSpec(
+            objective="Find coins",
+            target_description="copper coins",
+            completion_criteria="coins collected",
+            skill="walk_to_target",
+            max_offscreen_probes=1,
+            settle_delay_s=0.01,
+        ),
+        waypoint_tick_ms=10,
+        max_waypoint_ticks=10,
+    )
+    res = asyncio.run(
+        run_subloop(
+            ctrl,
+            tracer=EventTracer(),
+            parent_span_id=None,
+            cancel=CancellationToken(),
+            max_steps=6,
+            timeout_seconds=10.0,
+        )
+    )
+    assert res.status == "escalated"
+    assert "offscreen_target_not_visible" in res.reason
+    assert res.steps == 2
 
 
 def test_walk_skill_ignores_hud_perimeter_boxes_like_bottom_quest_banner() -> None:

@@ -1,1 +1,0 @@
-"""Game domain knowledge helpers."""

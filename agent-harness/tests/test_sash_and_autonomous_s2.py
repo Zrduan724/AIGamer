@@ -69,7 +69,7 @@ class _FakeJev:
 
     async def locate_box(self, **_: Any) -> dict[str, Any]:
         return {
-            "visible_prob": 0.1,
+            "visible_prob": 0.92,
             "risky_prob": 0.0,
             "target_box": JevBox(left=0.46, top=0.45, right=0.54, bottom=0.53, confidence=0.88),
             "decide_ms": 80,
@@ -158,7 +158,7 @@ class _ScriptedSystemTwoModel(ModelAdapter):
         if self.turn == 4:
             return ModelResponse(
                 model_name=self.name,
-                text="Return to town.",
+                text="Return to town and mark checklist complete.",
                 tool_calls=[
                     ToolCallRequest(
                         id="c5",
@@ -169,7 +169,19 @@ class _ScriptedSystemTwoModel(ModelAdapter):
                             "completion_criteria": "Town overworld visible",
                             "mode": "ui",
                         },
-                    )
+                    ),
+                    ToolCallRequest(
+                        id="c6",
+                        name="update_plan",
+                        arguments={
+                            "current_scene": "town_overworld",
+                            "steps": [
+                                {"id": "s1", "title": "Enter clinic", "status": "completed"},
+                                {"id": "s2", "title": "Collect floor coins", "status": "completed"},
+                                {"id": "s3", "title": "Return to town", "status": "completed"},
+                            ],
+                        },
+                    ),
                 ],
                 usage=usage,
             )
@@ -336,6 +348,55 @@ def test_transient_window_sampler_captures_brief_camera_pan() -> None:
     rel_s, peak_bgr, mad = peak
     assert mad > 100.0
     assert float(peak_bgr.mean()) > 200.0
+
+
+def test_transient_window_sampler_estimates_northwest_pan_vector() -> None:
+    import cv2
+    from domains.game.tools.controller_tools import TransientWindowSampler
+
+    rng = np.random.default_rng(11)
+    world = np.full((600, 500, 3), 80, dtype=np.uint8)
+    for _ in range(180):
+        cv2.circle(
+            world,
+            (int(rng.integers(20, 480)), int(rng.integers(20, 580))),
+            int(rng.integers(6, 15)),
+            tuple(int(c) for c in rng.integers(40, 220, size=3)),
+            -1,
+        )
+
+    # Smooth pan northwest (-120px X, -160px Y) then smooth return to avatar
+    offsets = [(0, 0), (-30, -40), (-60, -80), (-90, -120), (-120, -160), (-90, -120), (-60, -80), (-30, -40), (0, 0)]
+
+    def crop(ox: int, oy: int) -> np.ndarray:
+        x0 = 150 + ox
+        y0 = 180 + oy
+        return world[y0 : y0 + 260, x0 : x0 + 220].copy()
+
+    class _SmoothPanScrcpy:
+        def __init__(self) -> None:
+            self.i = 0
+
+        def get_latest_frame(self, *, copy: bool = True) -> ScrcpyFrame:
+            ox, oy = offsets[min(self.i, len(offsets) - 1)]
+            self.i += 1
+            bgr = crop(ox, oy)
+            return ScrcpyFrame(bgr=bgr, width=220, height=260, timestamp=0.0, frame_index=self.i)
+
+    async def _run() -> Any:
+        sc = _SmoothPanScrcpy()
+        sampler = TransientWindowSampler(sc, sample_interval_s=0.015, min_mad_threshold=10.0)  # type: ignore[arg-type]
+        sampler.start()
+        await asyncio.sleep(0.18)
+        peak = await sampler.stop_and_pick_peak(crop(0, 0))
+        return peak, sampler.last_pan_vector
+
+    peak, vec = asyncio.run(_run())
+    assert peak is not None
+    assert vec is not None
+    dx, dy, deg = vec
+    assert dx < -40.0 and dy < -50.0
+    assert 300.0 <= deg <= 350.0
 
 
 def test_autonomous_system_two_loop_with_4layer_memory(tmp_path: Path) -> None:

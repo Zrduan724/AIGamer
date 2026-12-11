@@ -3,66 +3,21 @@ from __future__ import annotations
 from pathlib import Path
 
 from core.domain import DomainExtension
-from domains.game.controller.decision_model import DecisionModel, HeuristicFastDecisionModel
 from domains.game.controller.jev_client import JevDecisionClient
-from domains.game.controller.tactical_policy import TacticalPolicy
-from domains.game.controller.verifier import TwoTierVerifier
-from domains.game.env.android import GameEnvironment
+from domains.game.controller.tactical_policy import VisualSensor
 from domains.game.env.scrcpy_client import ScrcpyClient
-from domains.game.instructions.prompts import (
-    GAME_STATIC_RULES,
-    GAME_SYSTEM_PROMPT,
-    build_system_two_prompt,
-)
+from domains.game.instructions.prompts import build_system_two_prompt
 from domains.game.memory.sash_memory import SashContextTransform, SashMemoryManager
 from domains.game.memory.topology_memory import SemanticTopologyMemory
-from domains.game.perception.grounding import PerceptionPipeline
-from domains.game.policies.rules import GameVisualWindowTransform, game_high_risk_permission_rule
+from domains.game.policies.rules import game_high_risk_permission_rule
 from domains.game.profile import GameProfile, load_game_profile
-from domains.game.tools.atomic import build_atomic_game_tools
 from domains.game.tools.controller_tools import (
     build_atomic_fallback_tools,
     build_delegate_task_tool,
     build_observe_screen_tool,
     build_update_plan_tool,
 )
-from domains.game.tools.visual_controller_tool import build_visual_controller_tool
 from storage.blob_store import BlobStore
-from storage.session_store import SessionStore
-
-
-def create_game_domain(
-    *,
-    env: GameEnvironment,
-    perception: PerceptionPipeline,
-    decision_model: DecisionModel | None = None,
-    verifier: TwoTierVerifier | None = None,
-    session_store: SessionStore | None = None,
-    include_visual_controller: bool = True,
-) -> DomainExtension:
-    """Builds the simulation/CLI Game Domain extension without leaking game specifics into Agent Core."""
-    tools = build_atomic_game_tools(env, perception)
-    if include_visual_controller:
-        tools.append(
-            build_visual_controller_tool(
-                env=env,
-                perception=perception,
-                decision_model=decision_model or HeuristicFastDecisionModel(),
-                verifier=verifier or TwoTierVerifier(),
-                session_store=session_store,
-            )
-        )
-    return DomainExtension(
-        name="game",
-        instructions=GAME_SYSTEM_PROMPT,
-        static_rules=GAME_STATIC_RULES,
-        tools=tools,
-        context_transforms=[GameVisualWindowTransform()],
-        permission_rules=[game_high_risk_permission_rule],
-        metadata={
-            "include_visual_controller": include_visual_controller,
-        },
-    )
 
 
 def create_live_autonomous_game_domain(
@@ -71,20 +26,23 @@ def create_live_autonomous_game_domain(
     jev_client: JevDecisionClient,
     blob_store: BlobStore,
     profile: str | Path | GameProfile | None = None,
-    tactical_policy: TacticalPolicy | None = None,
+    tactical_policy: VisualSensor | None = None,
     sash_manager: SashMemoryManager | None = None,
     topology_memory: SemanticTopologyMemory | None = None,
+    map_root_dir: str | Path | None = None,
     include_atomic_fallbacks: bool = True,
 ) -> DomainExtension:
     """
     Builds a zero-code-pluggable System Two Autonomous Game Domain driven entirely by `GameProfile`:
     - Four-layer memory (Working State + SASH Visual Milestones + Profile Semantic Topology + Episodic SQLite)
-    - Unified two-layer System One (`delegate_task` -> S1-A `TacticalPolicy` + S1-B `WaypointWalkController`)
-    - Profile-driven scene observer (`observe_screen`), explicit checklist (`update_plan`), and atomic fallbacks
+    - Persistent 2D Pose-Graph Spatial Map + OccupancyGrid + Semantic Landmark Index (`map_root_dir`)
+    - Unified System One (`delegate_task` -> code-driven `TacticalController` + `VisualSensor` + `WaypointWalkController`)
+    - Profile-driven scene observer (`observe_screen`), explicit checklist (`update_plan`), and direct UI tools (`tap_ui`, `atomic_swipe`, `atomic_wait`)
     """
     active_profile = load_game_profile(profile)
     sash = sash_manager or SashMemoryManager(max_upper_milestones=6, max_lower_frames=4)
     topo = topology_memory or SemanticTopologyMemory(profile=active_profile)
+    resolved_map_dir = Path(map_root_dir) if map_root_dir is not None else None
 
     tools = [
         build_observe_screen_tool(
@@ -93,8 +51,13 @@ def create_live_autonomous_game_domain(
             blob_store=blob_store,
             sash_manager=sash,
             profile=active_profile,
+            map_root_dir=resolved_map_dir,
         ),
-        build_update_plan_tool(sash_manager=sash),
+        build_update_plan_tool(
+            sash_manager=sash,
+            profile=active_profile,
+            map_root_dir=resolved_map_dir,
+        ),
         build_delegate_task_tool(
             scrcpy_client=scrcpy_client,
             jev_client=jev_client,
@@ -102,6 +65,7 @@ def create_live_autonomous_game_domain(
             blob_store=blob_store,
             sash_manager=sash,
             profile=active_profile,
+            map_root_dir=resolved_map_dir,
         ),
     ]
     if include_atomic_fallbacks:
@@ -112,6 +76,7 @@ def create_live_autonomous_game_domain(
                 sash_manager=sash,
                 jev_client=jev_client,
                 profile=active_profile,
+                map_root_dir=resolved_map_dir,
             )
         )
 

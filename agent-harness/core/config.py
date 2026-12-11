@@ -13,7 +13,6 @@ class BudgetConfig(BaseModel):
 
 class ContextConfig(BaseModel):
     max_image_frames: int = 3
-    max_history_messages: int = 40
     compact_threshold_messages: int = 24
     keep_recent_messages: int = 10
     enable_prompt_cache_layout: bool = True

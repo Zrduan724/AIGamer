@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from pydantic import BaseModel, Field
 
@@ -14,34 +15,20 @@ from core.events import EventTracer
 from core.loop import run_agent
 from core.session import Session
 from domains.coding.domain import create_coding_domain
-from domains.game.controller.decision_model import DecisionModel, HeuristicFastDecisionModel, SystemOneDecision
-from domains.game.controller.specification import (
-    ControllerSpecification,
-    build_navigate_alliance_spec,
-)
-from domains.game.controller.verifier import TwoTierVerifier
-from domains.game.domain import create_game_domain
-from domains.game.env.android import SimulatedIdleGameEnv
-from domains.game.perception.grounding import PerceptionPipeline
-from domains.game.perception.observation import Observation
-from evals.offline_frames.dataset import build_offline_frame_dataset, evaluate_offline_frames
-from evals.runner import attribute_failure, run_navigate_poc_benchmark
-from evals.trace_viewer import render_trace_html
+from domains.game.controller.jev_client import JevBox
+from domains.game.domain import create_live_autonomous_game_domain
+from domains.game.env.scrcpy_client import ScrcpyFrame
+from domains.game.policies.rules import game_high_risk_permission_rule
 from models.base import Message, ModelResponse
 from models.llm.scripted import ScriptedModelAdapter, make_tool_call
 from storage.blob_store import BlobStore
 from storage.session_store import SessionStore, SqliteMemoryProvider
 from storage.trace_store import TraceStore
-from tools.errors import ToolFatalError, ToolTransientError
+from tools.errors import ToolTransientError
 from tools.permissions import PermissionDecision, PermissionPolicy
 from tools.registry import ToolRegistry
 from tools.runtime import ToolRuntime
 from tools.schema import ToolContext, ToolResult, ToolSpec
-
-
-# =====================================================================
-# Phase 1: Minimal Core (Loop, Tool Runtime 3 Error Kinds, Budget, Cancel, Span Trace)
-# =====================================================================
 
 
 class AddArgs(BaseModel):
@@ -53,8 +40,56 @@ class EmptyArgs(BaseModel):
     pass
 
 
+class _DummyScrcpy:
+    screen_width = 496
+    screen_height = 1080
+
+    def __init__(self) -> None:
+        self.taps: list[tuple[int, int]] = []
+        self.swipes: list[tuple[int, int, int, int]] = []
+
+    def get_latest_frame(self, *, copy: bool = True) -> ScrcpyFrame:
+        bgr = np.full((1080, 496, 3), 90, dtype=np.uint8)
+        return ScrcpyFrame(bgr=bgr, width=496, height=1080, timestamp=0.0, frame_index=1)
+
+    def tap(self, x: int, y: int, **_: Any) -> None:
+        self.taps.append((x, y))
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, **_: Any) -> None:
+        self.swipes.append((x1, y1, x2, y2))
+
+
+class _DummyJev:
+    model = "jev-test"
+
+    async def check_state(self, **_: Any) -> tuple[dict[str, float], int]:
+        return {"town_overworld": 0.92, "modal_popup": 0.05}, 30
+
+    async def locate_box(self, **_: Any) -> dict[str, Any]:
+        return {
+            "visible_prob": 0.9,
+            "risky_prob": 0.01,
+            "target_box": JevBox(left=0.45, top=0.45, right=0.55, bottom=0.55, confidence=0.9),
+            "decide_ms": 30,
+        }
+
+    async def check_popup(self, **_: Any) -> dict[str, Any]:
+        return {"blocking_prob": 0.05, "close_box": None, "decide_ms": 30}
+
+    async def check_condition(self, **_: Any) -> dict[str, Any]:
+        return {"prob": 0.9, "decide_ms": 30}
+
+    async def pick_open_direction(self, **_: Any) -> dict[str, Any]:
+        return {"direction": "move_E", "confidence": 0.9, "probabilities": {"move_E": 0.9}, "decide_ms": 30}
+
+
+# =====================================================================
+# Core Runtime: Errors, Retries, Permissions, Spans, Cancellation, Budget
+# =====================================================================
+
+
 @pytest.mark.asyncio
-async def test_phase1_core_loop_errors_retries_permissions_and_spans(tmp_path: Path) -> None:
+async def test_core_loop_errors_retries_permissions_and_spans(tmp_path: Path) -> None:
     attempts = {"flaky": 0}
 
     async def handle_add(args: BaseModel, ctx: ToolContext) -> ToolResult:
@@ -81,8 +116,8 @@ async def test_phase1_core_loop_errors_retries_permissions_and_spans(tmp_path: P
         return None
 
     trace_store = TraceStore(tmp_path / "traces")
-    tracer = EventTracer(trace_id="t_phase1")
-    tracer.add_sink(trace_store.create_sink("t_phase1"))
+    tracer = EventTracer(trace_id="t_core")
+    tracer.add_sink(trace_store.create_sink("t_core"))
     runtime = ToolRuntime(
         registry,
         tracer,
@@ -93,9 +128,7 @@ async def test_phase1_core_loop_errors_retries_permissions_and_spans(tmp_path: P
 
     model = ScriptedModelAdapter(
         [
-            # 1. Trigger validation error (a=-1) -> model self-repairs next turn
             ModelResponse(model_name="m", text="bad args", tool_calls=[make_tool_call("c1", "add", a=-1, b=2)]),
-            # 2. Valid call + flaky transient call + denied high-risk call
             ModelResponse(
                 model_name="m",
                 text="retry and test",
@@ -105,19 +138,16 @@ async def test_phase1_core_loop_errors_retries_permissions_and_spans(tmp_path: P
                     make_tool_call("c4", "danger"),
                 ],
             ),
-            # 3. Converge
             ModelResponse(model_name="m", text="All done: 3+4=7, flaky recovered, danger blocked."),
         ],
         simulated_latency_ms=1,
     )
 
-    ctx_engine = ContextEngine(system_prompt="You are a test agent.")
-    session = Session(domain="generic")
     res = await run_agent(
         "Test core runtime",
-        session=session,
+        session=Session(domain="generic"),
         model=model,
-        context_builder=ctx_engine,
+        context_builder=ContextEngine(system_prompt="You are a test agent."),
         tool_runtime=runtime,
         tracer=tracer,
         budget=Budget(max_steps=10),
@@ -131,8 +161,7 @@ async def test_phase1_core_loop_errors_retries_permissions_and_spans(tmp_path: P
     assert tool_events[2].metadata["ok"] is True
     assert tool_events[3].metadata["error_kind"] == "fatal"
 
-    # Verify nested span parent_span_id linkage in JSONL
-    records = TraceStore.load_jsonl(trace_store.path_for("t_phase1"))
+    records = TraceStore.load_jsonl(trace_store.path_for("t_core"))
     root_starts = [r for r in records if r["type"] == "task.started"]
     assert len(root_starts) == 1
     root_span_id = root_starts[0]["span_id"]
@@ -142,7 +171,7 @@ async def test_phase1_core_loop_errors_retries_permissions_and_spans(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_phase1_cascading_cancellation_and_budget_guard(tmp_path: Path) -> None:
+async def test_cascading_cancellation_and_budget_guard() -> None:
     cancel = CancellationToken()
 
     async def slow_tool(args: BaseModel, ctx: ToolContext) -> ToolResult:
@@ -179,7 +208,6 @@ async def test_phase1_cascading_cancellation_and_budget_guard(tmp_path: Path) ->
     assert res.session.status == "cancelled"
     assert "ctrl_c" in (res.session.error or "")
 
-    # Budget max_steps guard
     loop_model = ScriptedModelAdapter(
         lambda msgs, tools, idx: ModelResponse(
             model_name="m",
@@ -211,141 +239,91 @@ async def test_phase1_cascading_cancellation_and_budget_guard(tmp_path: Path) ->
 
 
 # =====================================================================
-# Phase 2 & 3: Game Domain, High-Risk Guardrails, Visual Controller, Verifier & HTML Viewer
+# Live Game High-Risk Permission Guardrail (tap_ui & delegate_task)
 # =====================================================================
 
 
 @pytest.mark.asyncio
-async def test_phase2_game_high_risk_guardrail_blocks_recharge_and_dismantle(tmp_path: Path) -> None:
-    env = SimulatedIdleGameEnv(initial_sector=0, popup_active=True)
-    blob_store = BlobStore(tmp_path / "blobs")
-    perception = PerceptionPipeline(env, blob_store)
-    domain = create_game_domain(env=env, perception=perception, include_visual_controller=False)
-
+async def test_live_game_high_risk_guardrail_blocks_recharge_and_dismantle(tmp_path: Path) -> None:
+    dom = create_live_autonomous_game_domain(
+        scrcpy_client=_DummyScrcpy(),  # type: ignore[arg-type]
+        jev_client=_DummyJev(),  # type: ignore[arg-type]
+        blob_store=BlobStore(tmp_path / "blobs"),
+    )
     registry = ToolRegistry()
-    domain.register_into(registry)
-    tracer = EventTracer()
-    runtime = ToolRuntime(registry, tracer, permissions=PermissionPolicy(domain.permission_rules))
-
-    state: dict[str, Any] = {}
-    obs_res = await runtime.execute(make_tool_call("o1", "observe"), session_state=state)
-    assert obs_res.ok
-
-    # Attempt clicking the 648 Recharge button by target_id AND by raw coordinates
-    deny_by_id = await runtime.execute(
-        make_tool_call("c1", "click", target_id="btn_recharge_648"),
-        session_state=state,
-    )
-    assert not deny_by_id.ok
-    assert deny_by_id.error_kind == "fatal"
-
-    deny_by_xy = await runtime.execute(
-        make_tool_call("c2", "click", x=360, y=600),
-        session_state=state,
-    )
-    assert not deny_by_xy.ok
-    assert deny_by_xy.error_kind == "fatal"
-
-    # Closing popup is allowed
-    close_res = await runtime.execute(
-        make_tool_call("c3", "click", target_id="btn_close_popup"),
-        session_state=state,
-    )
-    assert close_res.ok
-    assert not env.popup_active
-
-
-@pytest.mark.asyncio
-async def test_phase3_visual_controller_false_done_caught_by_two_tier_verifier(tmp_path: Path) -> None:
-    class PrematureDoneDecisionModel(DecisionModel):
-        async def decide(
-            self,
-            *,
-            observation: Observation,
-            spec: ControllerSpecification,
-            history: list[dict[str, Any]],
-        ) -> SystemOneDecision:
-            return SystemOneDecision(action="done", reason="hallucinated completion", decide_ms=2)
-
-    env = SimulatedIdleGameEnv(initial_sector=0)
-    blob_store = BlobStore(tmp_path / "blobs")
-    perception = PerceptionPipeline(env, blob_store)
-    domain = create_game_domain(
-        env=env,
-        perception=perception,
-        decision_model=PrematureDoneDecisionModel(),
-        verifier=TwoTierVerifier(vlm_adapter=None),
+    dom.register_into(registry)
+    runtime = ToolRuntime(
+        registry,
+        EventTracer(),
+        permissions=PermissionPolicy([game_high_risk_permission_rule]),
     )
 
-    registry = ToolRegistry()
-    domain.register_into(registry)
-    tracer = EventTracer()
-    runtime = ToolRuntime(registry, tracer, permissions=PermissionPolicy(domain.permission_rules))
-
-    spec = build_navigate_alliance_spec(checkin=False)
-    res = await runtime.execute(
-        make_tool_call("vc1", "run_visual_controller", spec=spec.model_dump())
+    deny_tap = await runtime.execute(
+        make_tool_call("t1", "tap_ui", x_norm=0.5, y_norm=0.5, reason="购买钻石 648礼包")
     )
-    assert not res.ok
-    assert res.data["status"] == "escalated"
-    assert res.data["verification_passed"] is False
-    assert "completion_unverified" in res.data["reason"]
+    assert not deny_tap.ok
+    assert deny_tap.error_kind == "fatal"
 
-
-@pytest.mark.asyncio
-async def test_phase3_offline_24_frame_regression_dataset(tmp_path: Path) -> None:
-    records = await build_offline_frame_dataset(tmp_path / "offline")
-    assert len(records) == 24
-    report = await evaluate_offline_frames(
-        tmp_path / "offline" / "dataset.json",
-        HeuristicFastDecisionModel(simulated_latency_ms=1),
+    deny_deleg = await runtime.execute(
+        make_tool_call(
+            "t2",
+            "delegate_task",
+            objective="Dismantle mythic gear",
+            target_description="分解 button",
+            completion_criteria="done",
+        )
     )
-    assert report["total_frames"] == 24
-    assert report["accuracy"] == 1.0, f"Offline frame failures: {report['failures']}"
+    assert not deny_deleg.ok
+    assert deny_deleg.error_kind == "fatal"
+
+    allow_tap = await runtime.execute(
+        make_tool_call("t3", "tap_ui", x_norm=0.5, y_norm=0.5, reason="tap close X", settle_seconds=0.15)
+    )
+    assert allow_tap.ok
 
 
 # =====================================================================
-# Phase 4: Context Engineering (50+ Steps Bounded Tokens + Visual Window + Cache Hit)
+# Context Engineering: 50+ Steps Bounded Tokens, Visual Window & Cache Hit
 # =====================================================================
 
 
 @pytest.mark.asyncio
-async def test_phase4_long_horizon_50_steps_bounded_tokens_and_visual_window(tmp_path: Path) -> None:
-    env = SimulatedIdleGameEnv(initial_sector=0)
-    blob_store = BlobStore(tmp_path / "blobs")
-    perception = PerceptionPipeline(env, blob_store)
-    domain = create_game_domain(env=env, perception=perception, include_visual_controller=False)
-
+async def test_long_horizon_50_steps_bounded_tokens_and_visual_window(tmp_path: Path) -> None:
+    dom = create_live_autonomous_game_domain(
+        scrcpy_client=_DummyScrcpy(),  # type: ignore[arg-type]
+        jev_client=_DummyJev(),  # type: ignore[arg-type]
+        blob_store=BlobStore(tmp_path / "blobs"),
+    )
     registry = ToolRegistry()
-    domain.register_into(registry)
+    dom.register_into(registry)
     tracer = EventTracer()
-    runtime = ToolRuntime(registry, tracer, permissions=PermissionPolicy(domain.permission_rules))
+    runtime = ToolRuntime(registry, tracer, permissions=PermissionPolicy(dom.permission_rules))
     ctx_engine = ContextEngine(
-        system_prompt=domain.instructions,
-        static_rules=domain.static_rules,
+        system_prompt=dom.instructions,
+        static_rules=dom.static_rules,
         config=ContextConfig(
             max_image_frames=2,
             compact_threshold_messages=16,
             keep_recent_messages=8,
             enable_prompt_cache_layout=True,
         ),
-        transforms=domain.context_transforms,
     )
 
     def fifty_step_policy(messages: list[Message], tools: Any, idx: int) -> ModelResponse:
         if idx >= 52:
             return ModelResponse(model_name="long-s2", text="Completed 52-step long horizon run.")
-        direction = "left" if idx % 2 == 0 else "right"
         return ModelResponse(
             model_name="long-s2",
             text=f"Step {idx}",
-            tool_calls=[make_tool_call(f"s_{idx}", "swipe", direction=direction)],
+            tool_calls=[
+                make_tool_call(f"s_{idx}", "atomic_swipe", x1_norm=0.7, y1_norm=0.5, x2_norm=0.3, y2_norm=0.5, duration_ms=80)
+            ],
         )
 
     model = ScriptedModelAdapter(fifty_step_policy, name="long-s2", simulated_latency_ms=0)
     res = await run_agent(
         "Run 50+ steps daily loop",
-        session=Session(domain="game"),
+        session=Session(domain="game_live"),
         model=model,
         context_builder=ctx_engine,
         tool_runtime=runtime,
@@ -355,78 +333,34 @@ async def test_phase4_long_horizon_50_steps_bounded_tokens_and_visual_window(tmp
 
     assert res.session.status == "completed"
     assert res.session.step >= 52
-    # Visual window strictly caps raw images per turn to <= 2
     assert max(m.retained_images for m in ctx_engine.history_metrics) <= 2
     assert any(m.folded_images > 0 for m in ctx_engine.history_metrics)
     assert any(m.compacted_events > 0 for m in ctx_engine.history_metrics)
-    # Token growth stays bounded in second half of 50+ steps
     mid_tokens = ctx_engine.history_metrics[20].estimated_tokens
     end_tokens = ctx_engine.history_metrics[-1].estimated_tokens
     assert end_tokens < mid_tokens * 1.6
-    # Prompt cache hit rate is high across repeated turns
     cache_hits = sum(1 for c in model.recorded_calls if c["cache_hit"])
     assert cache_hits >= 50
 
 
 # =====================================================================
-# Phase 5: Session Checkpoint Resume, Memory, and Versioned Controller Library
+# Session Checkpoint Resume & SQLite Memory Provider
 # =====================================================================
 
 
 @pytest.mark.asyncio
-async def test_phase5_session_resume_and_controller_library_reuse(tmp_path: Path) -> None:
+async def test_session_resume_and_sqlite_memory(tmp_path: Path) -> None:
     store = SessionStore(tmp_path / "harness.db")
-    blob_store = BlobStore(tmp_path / "blobs")
-
-    # 1. Persist verified controller spec during Run 1
-    env1 = SimulatedIdleGameEnv(initial_sector=0)
-    perception1 = PerceptionPipeline(env1, blob_store)
-    domain1 = create_game_domain(
-        env=env1,
-        perception=perception1,
-        decision_model=HeuristicFastDecisionModel(simulated_latency_ms=1),
-        session_store=store,
+    dom = create_live_autonomous_game_domain(
+        scrcpy_client=_DummyScrcpy(),  # type: ignore[arg-type]
+        jev_client=_DummyJev(),  # type: ignore[arg-type]
+        blob_store=BlobStore(tmp_path / "blobs"),
     )
-    reg1 = ToolRegistry()
-    domain1.register_into(reg1)
-    rt1 = ToolRuntime(reg1, EventTracer(), permissions=PermissionPolicy(domain1.permission_rules))
+    registry = ToolRegistry()
+    dom.register_into(registry)
+    rt = ToolRuntime(registry, EventTracer(), permissions=PermissionPolicy(dom.permission_rules))
 
-    spec = build_navigate_alliance_spec(checkin=True)
-    r1 = await rt1.execute(
-        make_tool_call(
-            "vc_save",
-            "run_visual_controller",
-            controller_name="daily_alliance_checkin",
-            spec={**spec.model_dump(), "name": "daily_alliance_checkin"},
-            persist_on_success=True,
-        )
-    )
-    assert r1.ok
-    assert r1.data["saved_version"] == 1
-    assert env1.alliance_checked_in
-
-    # 2. Reuse verified controller purely by name on a brand new game env
-    env2 = SimulatedIdleGameEnv(initial_sector=-1, popup_active=True)
-    perception2 = PerceptionPipeline(env2, blob_store)
-    domain2 = create_game_domain(
-        env=env2,
-        perception=perception2,
-        decision_model=HeuristicFastDecisionModel(simulated_latency_ms=1),
-        session_store=store,
-    )
-    reg2 = ToolRegistry()
-    domain2.register_into(reg2)
-    rt2 = ToolRuntime(reg2, EventTracer(), permissions=PermissionPolicy(domain2.permission_rules))
-
-    r2 = await rt2.execute(
-        make_tool_call("vc_reuse", "run_visual_controller", controller_name="daily_alliance_checkin")
-    )
-    assert r2.ok
-    assert r2.data["reused_from_library"] is True
-    assert env2.alliance_checked_in
-
-    # 3. Session mid-task interruption + smooth checkpoint resume
-    session = Session(domain="game")
+    session = Session(domain="game_live")
     cancel = CancellationToken()
 
     def step_hook(step_n: int, sess: Session) -> None:
@@ -438,13 +372,13 @@ async def test_phase5_session_resume_and_controller_library_reuse(tmp_path: Path
         session=session,
         model=ScriptedModelAdapter(
             [
-                ModelResponse(model_name="m", text="step 1", tool_calls=[make_tool_call("o1", "observe")]),
+                ModelResponse(model_name="m", text="step 1", tool_calls=[make_tool_call("o1", "observe_screen")]),
                 ModelResponse(model_name="m", text="never reached before restart"),
             ],
             simulated_latency_ms=0,
         ),
-        context_builder=ContextEngine(system_prompt=domain2.instructions),
-        tool_runtime=rt2,
+        context_builder=ContextEngine(system_prompt=dom.instructions),
+        tool_runtime=rt,
         tracer=EventTracer(),
         cancel=cancel,
         checkpoint_hook=store,
@@ -454,7 +388,7 @@ async def test_phase5_session_resume_and_controller_library_reuse(tmp_path: Path
 
     restored = store.load(session.session_id)
     assert restored is not None
-    assert len(restored.events) == 3  # user + assistant + tool_result
+    assert len(restored.events) == 3
 
     res_part2 = await run_agent(
         "Resumable task",
@@ -463,67 +397,24 @@ async def test_phase5_session_resume_and_controller_library_reuse(tmp_path: Path
             [ModelResponse(model_name="m", text="Resumed cleanly and completed.")],
             simulated_latency_ms=0,
         ),
-        context_builder=ContextEngine(system_prompt=domain2.instructions),
-        tool_runtime=rt2,
+        context_builder=ContextEngine(system_prompt=dom.instructions),
+        tool_runtime=rt,
         tracer=EventTracer(),
         memory=SqliteMemoryProvider(store),
         checkpoint_hook=store,
     )
     assert res_part2.session.status == "completed"
     assert "Resumed cleanly" in res_part2.session.final_output
-    assert len(store.search_memory("Resumable", domain="game")) >= 1
+    assert len(store.search_memory("Resumable", domain="game_live")) >= 1
 
 
 # =====================================================================
-# Phase 6: Navigate POC Benchmark & HTML Trace Viewer
-# =====================================================================
-
-
-@pytest.mark.asyncio
-async def test_phase6_navigate_poc_benchmark_dual_beats_pure_baseline(tmp_path: Path) -> None:
-    report = await run_navigate_poc_benchmark(
-        tmp_path / "poc",
-        system_two_latency_ms=60,
-        system_one_latency_ms=5,
-    )
-    pure = report["summary"]["pure_system_two"]
-    dual = report["summary"]["dual_system"]
-
-    assert pure["success_rate"] == 1.0
-    assert dual["success_rate"] == 1.0
-    assert dual["avg_system_two_calls"] < pure["avg_system_two_calls"]
-    assert dual["avg_wall_ms"] < pure["avg_wall_ms"]
-    assert dual["total_cost_usd"] < pure["total_cost_usd"]
-    assert report["summary"]["wall_time_speedup"] > 1.5
-
-    # Verify static HTML trace viewer artifacts exist and embed PNG frames
-    for ep in report["episodes"]:
-        html_file = Path(ep["html_report"])
-        assert html_file.exists()
-        content = html_file.read_text(encoding="utf-8")
-        assert "data:image/png;base64," in content
-        assert "Agent Harness Trace Timeline" in content
-
-
-def test_phase6_failure_attribution() -> None:
-    assert attribute_failure([{"type": "permission.denied"}], success=False) == "permission_denied"
-    assert (
-        attribute_failure([{"type": "controller.verified", "passed": False}], success=False)
-        == "verification_mismatch"
-    )
-    assert (
-        attribute_failure([{"type": "controller.step", "reason": "target_not_grounded:foo"}], success=False)
-        == "grounding_error"
-    )
-
-
-# =====================================================================
-# Phase 7: Generalization — Second Domain (Coding) Reusing core/loop.py Unchanged
+# Generalization: Second Domain (Coding) Reusing core/loop.py Unchanged
 # =====================================================================
 
 
 @pytest.mark.asyncio
-async def test_phase7_coding_domain_reuses_core_loop_without_changes(tmp_path: Path) -> None:
+async def test_coding_domain_reuses_core_loop_without_changes(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     domain = create_coding_domain(workspace)
     registry = ToolRegistry()
@@ -567,5 +458,5 @@ async def test_phase7_coding_domain_reuses_core_loop_without_changes(tmp_path: P
     assert (workspace / "calc.py").read_text(encoding="utf-8") == "print(21 * 2)\n"
     tool_results = [e for e in res.session.events if e.kind == "tool_result"]
     assert tool_results[0].metadata["ok"] is True
-    assert tool_results[1].metadata["error_kind"] == "fatal"  # rm -rf blocked by PermissionPolicy
+    assert tool_results[1].metadata["error_kind"] == "fatal"
     assert tool_results[2].metadata["ok"] is True

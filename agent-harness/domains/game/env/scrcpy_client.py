@@ -7,6 +7,7 @@ import struct
 import subprocess
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -108,6 +109,7 @@ class ScrcpyClient:
         self.screen_width: int = 0
         self.screen_height: int = 0
         self._latest_frame: ScrcpyFrame | None = None
+        self._frame_history: deque[ScrcpyFrame] = deque(maxlen=90)
         self._frame_count: int = 0
         self._started = False
 
@@ -320,14 +322,24 @@ class ScrcpyClient:
                 now = time.monotonic()
                 with self._frame_lock:
                     self._frame_count += 1
-                    self._latest_frame = ScrcpyFrame(
+                    sc_frame = ScrcpyFrame(
                         bgr=bgr,
                         width=w,
                         height=h,
                         timestamp=now,
                         frame_index=self._frame_count,
                     )
+                    self._latest_frame = sc_frame
+                    self._frame_history.append(sc_frame)
                 self._frame_event.set()
+
+    def get_frame_history(self, *, since_timestamp: float = 0.0, limit: int = 90) -> list[ScrcpyFrame]:
+        """Return recent decoded 30fps frames since `since_timestamp` without extra polling drops."""
+        with self._frame_lock:
+            frames = [f for f in self._frame_history if f.timestamp >= since_timestamp]
+            if limit > 0 and len(frames) > limit:
+                frames = frames[-limit:]
+            return list(frames)
 
     def get_latest_frame(self, *, copy: bool = True) -> ScrcpyFrame | None:
         with self._frame_lock:

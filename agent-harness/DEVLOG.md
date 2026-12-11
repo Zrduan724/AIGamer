@@ -209,6 +209,113 @@
     4. 自动点过希莉亚与瘟疫医生多段剧情对话 + 鼠群战斗过场动画；
     5. 通过左下角铁锤菜单新建/重建**建筑工棚**，推进至下一主线「药园升至 2 级」。
 
+---
+
+## 2026-12-08 · 全仓审计与架构清理（退役旧 POC、修复一致性 Bug、轻量 Trace Inspector）
+
+### 1. 审计修复的 Bug 与一致性问题
+- **`core/loop.py`**：修复读取 `sash_working_state` 时仅检查 `dict` 导致 `WorkingState` 实例下未完成计划兜底失效的 Bug。
+- **`domains/game/controller/tactical_controller.py`**：
+  - 修复 `_step_walk` 正常推进腿提前 `return` 漏记 `_record_step` 遥测的 Bug。
+  - 修复 `step()` 每次画面结构变化覆盖 `start_frame_jpeg` 导致 `check_condition` 丢失初始对比锚点的 Bug。
+  - 补齐 `initial_polyline` 弹窗中断及 `risky_target_blocked` / `click_to_move_suspected` / `two_strike_obstacle_limit` 的 `timings_ms`、`frame_ref` 与 `jev` 遥测。
+- **`domains/game/controller/tactical_policy.py`**：调整 `resolved_skill()` 判断顺序，确保 `mode="ui"` 不受误传 `waypoints` 劫持。
+- **`domains/game/memory/sash_memory.py`**：修正 `active_segment_start_event_idx` 包含事件 0 时重复拼接初始用户消息的问题；移除 `recent_frame_hashes` 死字段。
+- **`domains/game/tools/controller_tools.py`**：修复未初始化屏幕尺寸下的 `tap_ui`/`atomic_swipe` 零尺寸计算与边界钳位；场景探针不再绑定 `blob_store` 存在；修正 `TransientWindowSampler` 抽稀切片下标。
+- **`evals/trace_inspector.py`**：修复 SVG 叠加层在 `viewBox="0 0 100 100"` 下的字号与描边放大失真、增加移动端单列响应式布局、补全 `skill`/`completion_checks` 展示，并新增 `--external-assets` 外置相对图片路径模式。
+
+### 2. 退役旧 POC 骨架与残留清理
+- 退役早期模拟器 Phase 1–7 遗留文件：`domains/game/domain.py` (`create_game_domain`)、`controller/{decision_model.py, specification.py, verifier.py, visual.py}`、`tools/{visual_controller_tool.py, atomic.py}`、`perception/{grounding.py, observation.py}`、`knowledge/`、`evals/{runner.py, trace_viewer.py, offline_frames/}`，并将核心微内核/长程压缩/权限护栏/断点恢复/Coding 域测试全部迁移到 live 游戏域与通用接口上（`tests/test_harness_all_phases.py`）。
+- 清理 `atomic_tap` 重复工具别名、`allow_exploration` / `max_history_messages` 死字段、`TacticalPolicy` / `JevTacticalPolicy` 旧别名与 `scripts/test_device_joystick.py` 硬编码个人视频路径；同步更新 `interfaces/cli.py`、`pyproject.toml` 与 `README.md`。
+
+---
+
+## 2026-12-08 · S2 空间领航 + S1-A 快反守卫职责重构与实机对比
+
+### 1. 代码改动（`tactical_policy.py`、`tactical_controller.py`、`controller_tools.py`、`prompts.py`、`last_asylum.yaml`）
+- **修复 `near_pickup` 假完成门禁漏洞**：`box_valid` 提高门槛并强制 `loc.visible_prob >= 0.65` 与 `confidence >= 0.42`；`ever_saw_target_near` 仅在上一拍真实看到目标靠近时置位；持久地面圈（`dwell_seconds > 0`）禁止走“消失即完成”分支。
+- **拆分 `walk_waypoints` 与 `walk_to_target`**：
+  - 新增 `skill="walk_waypoints"`：由 S2 规划当前屏内可见的安全折线 `waypoints`，S1-B 以 25 Hz 光流闭环执行，S1-A 仅负责行中突发弹窗拦截，不再调用 Jev 盲探方向或乱框目标；
+  - 收紧 `walk_to_target` 仅用于视野内可见掉落物拾取，并加入 `max_offscreen_probes=2` 与走廊折返反震荡熔断。
+- **单元测试**：`pytest -v` **55 / 55 全部通过**（新增 `walk_waypoints` 弹窗自愈、反震荡早退、`dwell_pad` 防假完成回归用例）。
+
+### 2. 实机对比结果（华为 `TAS-AN00`，任务「招聘一名药膳师」）
+- **行为变化**：
+  - 修复前（`sess_80ee7a1da6` / `sess_fefc4100d6`）：单次委托在走廊里 `N ↔ S` 震荡或误扎病房 30–75s，或者以 `cond_prob=0.09~0.36` 假完成返回。
+  - 重构后（`sess_07eab1261f`，185s / 21 步）：**零假完成、零 S1 盲晃**；每段 `walk_waypoints` 仅 **2.9–5.9s** 精准沿走廊推进（Step 4/5/6/9/10/12/14/17/18 均一步直达），单步撞墙（Step 8）在 **4.3s** 内立刻交回 S2。
+- **卡住原因与新发现的物理事实**：抽帧拼接 `sess_07eab1261f.mp4` 镜头平移动画（`6.15s→6.70s`）发现，`药膳厅` 位于 `Ward 3 (3 Lv.2)` 与 `Ward 5` 之间的**上层火把长椅凹室**向西直通的木板房间内（下层 `区域4` / 招募栏旁也有一个火把长椅凹室，但西侧封死）。
+
+---
+
+## 2026-12-08 · 镜头平移向量估算修复与实机复测（`sess_31167d9fe0`）
+
+### 1. 代码改动（`domains/game/tools/controller_tools.py`、`domains/game/profiles/last_asylum.yaml`）
+- **`TransientWindowSampler` 改用 0.5x SIFT + 回程稳态等待**：
+  - 修复原 `phaseCorrelate` 在快速平移动画帧混叠翻转方向、以及 `settle_seconds=0.75` 时镜头未回吸导致起止帧反转的问题；先 `_wait_out_loading` 并检测 `MAD_vs_pre < 7.5` 等镜头回正，再按峰顶平台切分用 SIFT 计算精确 `pan_vector`（离线校验 `Step5/12/14` 均为真实 `342°~349°` 西北方向，修复了此前误报南方的问题）。
+  - 同步修复跨黑屏加载场景下 `loading_ms` 统计（`TransientWindowSampler` 同步追踪黑屏起始时长），单元测试 **56 / 56 全部通过**。
+- **`last_asylum.yaml` 地形补充**：明确区分下层 `区域4` 封死凹室与 `Ward 3 / Ward 5` 之间向西进入 `药膳厅` 的上层火把长椅通道。
+
+### 2. 实机复测结果（`sess_31167d9fe0`，191s / 15 步）
+- **验证生效**：Step 10 点击左下任务条成功等回镜头并准确输出 `Camera pan vector from avatar -> target: dx=-50px, dy=-159px (North, 342deg)`；Step 14 行走中途出现断网提示框由 S1-A 自动识别并点击恢复。
+- **剩余卡点**：本次测试起始时角色正位于下层 `区域4` 北侧长椅死角（正北为 Ward 1 墙体、东侧为主走廊），S2 连续 6 次使用 `atomic_swipe` 拖偏镜头后，仍按 `(0.5, 0.5)` 朝正北撞墙而未先向东绕回中央灰石主走廊，导致限时内未到达 `药膳厅`。
+
+---
+
+## 2026-12-09 · 通用 2D Visual SLAM + A* 寻路架构上线并实机通关「招聘一名药膳师」
+
+### 1. 架构升级（去除硬编码特殊规则，实现通用跨视野寻路）
+1. **通用 2D 空间记忆与 A* 规划器（`domains/game/memory/spatial_map.py`）**：
+   - 新增 `SpatialMapMemory`：通过 SIFT 特征匹配 + 模板对齐，在场景内持续将实时帧拼接成 2D 世界画布，记录实时 `avatar_xy`、`target_xy`、已走安全轨迹（`trail`）和物理碰撞点（`obstacles`）。
+   - 混合占据代价栅格（已走轨迹自由通行 + 真实碰撞障碍硬阻挡 + 视觉边缘/暗色墙体先验 + 未探索前沿代价）+ A* 算法 + Douglas-Peucker 折线简化，自动生成下一段屏幕归一化路标并渲染俯瞰图（`render_birdseye_jpeg()`）。
+2. **零丢帧 30fps 镜头轨迹捕捉（`scrcpy_client.py`、`controller_tools.py`）**：
+   - `ScrcpyClient` 新增 90 帧轻量环形缓冲（`get_frame_history()`），`TransientWindowSampler` 直接读取全部 30fps 解码帧，彻底消除快镜头平移时的抽帧漏算。
+3. **`navigate_to_target` 通用自主寻路技能（`tactical_controller.py`、`tactical_policy.py`、`prompts.py`、`last_asylum.yaml`）**：
+   - 新增 `skill="navigate_to_target"`：S2 只需点击任务条（或传目标位移），S1 即可结合 2D SLAM + A* 动态绕墙、穿门、清除突发弹窗、末段 480px 内由 `VisualSensor` 视觉吸附对齐并驻留触发；同时删除 `last_asylum.yaml` 中硬编码的病房号/长椅路线特判规则。
+
+### 2. 单元测试与真机通关实测（`sess_ebbb7199c0`）
+- **单元测试**：新增 `tests/test_spatial_map.py`（平移建图 + A* 绕墙闭环物理仿真），全量 **58 / 58 全部通过**。
+- **真机实测（华为 `TAS-AN00`，`sess_ebbb7199c0`，全程仅 8 步 / 150.4s，`completed`）**：
+  - 起点位于 **Ward 1 病房床边死角**（三面封闭），Step 2 点左下角任务条触发镜头平移并精准将目标钉入 2D 空间地图（`(-358, -446)` 西北方向）。
+  - Step 3 调用单次 `delegate_task(skill="navigate_to_target", dwell_seconds=2.5)`：S1 试探病房墙壁并在地图标出障碍后，**全自主向东穿出 Ward 1 房门、沿主走廊北上至上层通道口并西转直入 `药膳厅`**，精准停在 `药膳师 450/450` 地垫上（`dist_px=20.8`）驻留扣费激活，将任务推进至 `(1/1)`。
+  - Step 4–7 自动点任务条领取并收取金色奖励卡片，主线顺利推进到「将教堂升级至5级 (4/5)」。
+
+---
+
+## 2026-12-10 · V2 稀疏关键帧位姿图 SLAM + 持久化占据栅格 + 语义地标索引上线
+
+### 1. 第一性原理重构（`domains/game/memory/spatial_map.py`）
+- **定位与寻路彻底解耦**：
+  1. **视觉定位层（`KeyframeNode` + 2-DoF RANSAC + 线性位姿图平差）**：用形态化静态背景掩码剔除上下 HUD、主角自身与虚拟摇杆圆圈，按 ≥135px 间距维护稀疏关键帧；以抗感知混叠门禁（`inliers >= 18` 且与里程计偏差 `<= 120px`）防止 1/3 号相似病房误闭合，并合成无鬼影的 Voronoi 静态底图。
+  2. **持久化占据代价栅格（`free_hits` + `blocked_hits` + `static_wall_cost` + C-Space 膨胀）**：分离记录真实足迹（可覆盖视觉先验）与物理碰撞障碍（后续走通自动衰减），输出红/橙/绿/灰离散栅格图（`render_occupancy_jpeg()`）。
+  3. **语义地标索引（`SemanticLandmark` + `register_landmark` / `resolve_landmark`）**：支持在 `update_plan(register_landmarks=...)`、`tap_ui` 预览及 `navigate_to_target` 到达时自动沉淀命名地标坐标。
+- **跨局持久化与工具接通（`controller_tools.py`、`tactical_controller.py`、`tactical_policy.py`、`domain.py`、`run_autonomous_agent.py`）**：
+  - 按 `(game_id, scene)` 落盘到 `runs/maps/<game_id>/<scene>/`（`meta.json`、`keyframes.npz`、`occupancy.npz`），新 Session 首帧即自动加载并 SIFT 重定位；`delegate_task` 新增 `target_landmark` 参数支持按名 A* 直达。
+  - `evals/trace_inspector.py` 面板新增工具附加视觉图画廊，直接内嵌展示瞬态预览、SLAM 静态拼接图与 OccupancyGrid。
+
+### 2. 验证结果
+- **单元测试**：`python -m compileall` 零错误，`python -m pytest -q` **60 / 60 全部通过**（新增跨 Session 持久化 + 重定位 + `target_landmark` 按名寻路测试，以及瞬态碰撞衰减测试）。
+- **真机录屏离线跨局回放**：用 `sess_ebbb7199c0.mp4` 构建 12 个稀疏关键帧与 3 个回环约束保存后，在新 Session 传入另一天录屏 `sess_07eab1261f` 走廊截图，准确重定位至 `KF#4 (185.3, -33.8)` 并直接生成前往 `药膳厅` 的 A* 第一段路径 `[(0.388, 0.226), (0.308, 0.222)]`。
+- **浏览器验证**：Headless Chrome 检查重生成的 `sess_ebbb7199c0_inspector.html?step=2/3`，确认工具附加视觉图（SLAM 鸟瞰图）正常渲染。
+- **实机状态说明**：当前 `TAS-AN00` 暂未连接 ADB，待设备连线后即可直接复用持久化地图跑实机。
+
+---
+
+## 2026-12-10（续）· 10 分钟真机连续实测（`sess_f70e358638`）
+
+### 1. 实机推进结果（华为 `TAS-AN00`，`656.9s` / 59 步 S2）
+- **`town_overworld`（Step 1–16）**：启动 `教堂` 5 级免费限时升级（10:58，主动避开 38 宝石加速）；同步启动 `农场` 2 级升级并收取 `22.7K` 产出；进入诊所并领取离线收入 1,906 铜币。
+- **`clinic_indoor`（Step 17–32）**：诊疗接待台患者、按多段 `walk_waypoints` 沿走廊和上层通道巡检扫铜币（4/5 次 `walk_waypoints` 顺畅执行），8 个关键帧与 107 格 `free_hits` 持久化落盘到 `runs/maps/last_asylum/clinic_indoor/`，未消耗额外宝石后主动点「回城」退出。
+- **`town_overworld` 奖励与救援线（Step 33–43）**：开启星级面板领奖、再收农场 `22.9K` 产币；打开「请救救我！」希莉亚救援事件，使用 `1/1` 药剂完成第 1 次治疗推进至 `(2/5)`，点击「立即前往」进入探索地图获取药剂。
+- **`exploration_map` + `combat_battle`（Step 44–59）**：跨过外围雾区探索推进，连收宝箱、邀请 No.12 新英雄、打通小队自动战斗（`wait_and_collect` 自动等战并结算），先后完成 `探索 No.11` 与 `探索 No.12 (1/1)`，累计金币由 `58.7K -> 84.6K`、钻石 `484 -> 539`（零误花宝石）。
+
+### 2. 发现的持久化 SLAM 污染问题与根因修复
+- **问题定位**：`tap_ui` 在有 `peak` 帧时未先同步场景生命周期，导致点「回城」后 `spatial_map.scene` 滞留在 `clinic_indoor` 并继续接收 `town_overworld` / `exploration_map` 的面板帧；同时将未验证的 `tap_ui.reason` 直接写入了永久地标表。
+- **架构级修复（三条不变量）**：
+  1. `SpatialMapMemory.sync_scene()` + `is_closed_loop_pan()`：场景迁移前置执行，`is_modal=True`（弹窗期）冻结地图；仅当首尾静态遮罩 MAD `<= 10.5` 且背景 SIFT 位移 `<= 36px`（闭环回弹预览）时才执行 `record_pan_sequence`。
+  2. `controller_tools.py`（`handle_observe` / `handle_tap` / `handle_delegate_task`）：统一遵循先同步场景生命周期、再更新地图；移除 `tap_ui` 自动写永久地标逻辑（仅 `update_plan(register_landmarks=...)` 与 `navigate_to_target` 到达终点沉淀）。
+- **验证**：清除旧脏地图 `runs/maps/last_asylum/`，新增 `test_tap_ui_scene_isolation_and_closed_loop_pan_invariants`，全量 **61 / 61 通过**；实测历史录屏 `sess_ebbb7199c0` 真实任务平移 `is_closed_loop_pan=True`，`sess_f70e358638` 进诊所/点气泡/用药物/开宝箱全部准确判为 `False`。
+
+
 
 
 

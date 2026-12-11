@@ -12,6 +12,8 @@ from domains.game.perception.motion import render_compass_overlay
 
 
 SkillKind = Literal[
+    "navigate_to_target",
+    "walk_waypoints",
     "walk_to_target",
     "clear_popups",
     "scroll_and_tap",
@@ -38,8 +40,10 @@ class TacticalTaskSpec:
     """
     Task-level contract delegated from System Two to System One (`TacticalController`).
 
-    `skill` selects one of four deterministic code-driven state machines:
-      - `walk_to_target`: optical-flow polyline + visual-servo box locking + 2-strike obstacle limit + dual arrival gate
+    `skill` selects one of six deterministic code-driven state machines:
+      - `navigate_to_target`: autonomous 2D Spatial SLAM + A* obstacle-detour navigation to an off-screen world target (or target delta)
+      - `walk_waypoints`: S2-planned screen-space polyline execution (25 Hz joystick + wall-slide + inline popup guard, NO Jev blind pathfinding)
+      - `walk_to_target`: optical-flow polyline + visual-servo locking onto visible pickups + bounded 1-probe fallback + dual arrival gate
       - `clear_popups`: code loop dismissing consecutive modal popups/dialogues until screen is clear
       - `scroll_and_tap`: scroll list until target appears, tap target box, stop fast if non-scrollable
       - `wait_and_collect`: poll transition/combat until condition holds, dismissing inline reward popups
@@ -57,13 +61,14 @@ class TacticalTaskSpec:
     mode: Literal["auto", "spatial", "ui"] = "auto"
     hint: str = ""
     waypoints: list[tuple[float, float]] = field(default_factory=list)
+    target_world_delta_px: tuple[float, float] | None = None
+    target_landmark: str | None = None
     dwell_seconds: float = 0.0
     avatar_center_norm: tuple[float, float] = (0.50, 0.50)
     anchor_norm: tuple[float, float] = (0.50, 0.70)
     radius_norm: float = 0.14
     scroll_region_norm: tuple[float, float, float, float] = (0.12, 0.25, 0.55, 0.72)
     auto_dismiss_popups: bool = True
-    allow_exploration: bool = True
     allow_risky_targets: bool = False
     popup_examples_hint: str = "reward overlays, confirmation dialogs, notices, or story dialogues"
     popup_close_hint: str = (
@@ -72,9 +77,12 @@ class TacticalTaskSpec:
     done_prob_threshold: float = 0.75
     popup_prob_threshold: float = 0.72
     min_box_confidence: float = 0.24
+    # Stricter threshold for visual-servo box locking in walk_to_target to reject spurious walls/coins
+    min_walk_box_visible_prob: float = 0.65
+    min_walk_box_confidence: float = 0.42
     # 2-Strike Rule for spatial obstacle detours: try at most 2 local reroutes before returning to S2
     max_obstacle_strikes: int = 2
-    max_consecutive_stalls: int = 40
+    max_offscreen_probes: int = 2
     max_popup_dismissals: int = 60
     max_scroll_attempts: int = 12
     same_action_no_effect_limit: int = 2
@@ -83,14 +91,11 @@ class TacticalTaskSpec:
     resize_width: int = 480
     jpeg_quality: int = 80
     settle_delay_s: float = 0.55
-    app_package_name: str = ""
 
     def resolved_skill(self) -> SkillKind:
         if self.skill is not None:
             return self.skill
         text = f"{self.objective} {self.target_description} {self.completion_criteria} {self.hint}".lower()
-        if self.mode == "spatial" or self.waypoints:
-            return "walk_to_target"
         if any(kw in text for kw in ("scroll", "滚动", "滑动查找", "下拉", "列表", "菜单中找")):
             return "scroll_and_tap"
         if any(kw in text for kw in ("dialog", "dialogue", "对话", "popup", "弹窗", "剧情", "奖励", "关闭所有")):
@@ -100,6 +105,10 @@ class TacticalTaskSpec:
             return "wait_and_collect"
         if self.mode == "ui":
             return "clear_popups"
+        if self.target_landmark or self.target_world_delta_px is not None:
+            return "navigate_to_target"
+        if self.waypoints:
+            return "walk_waypoints"
         return "walk_to_target"
 
 
@@ -115,19 +124,18 @@ class LocalTaskMemory:
     scroll_attempts: int = 0
     cumulative_dx_px: float = 0.0
     cumulative_dy_px: float = 0.0
-    last_step_moved: bool = True
     blocked_directions: dict[str, int] = field(default_factory=dict)
     recent_actions: list[str] = field(default_factory=list)
-    last_frame_hash: str = ""
     last_event_note: str = ""
     start_frame_jpeg: bytes | None = None
     structural_changes: int = 0
     steps_since_structural_change: int = 0
-    last_screen_mad: float = 0.0
     last_target_dist_px: float | None = None
     min_target_dist_px: float | None = None
     ever_saw_target_near: bool = False
     no_progress_walk_legs: int = 0
+    offscreen_probes_used: int = 0
+    total_traveled_px: float = 0.0
 
     def active_blocked_directions(self) -> list[str]:
         return [d for d, exp in self.blocked_directions.items() if exp > self.steps_taken]
@@ -439,8 +447,3 @@ class JevVisualSensor:
             decide_ms=out["decide_ms"],
             raw=out,
         )
-
-
-# Backwards-compatible aliases kept for external imports
-TacticalPolicy = VisualSensor
-JevTacticalPolicy = JevVisualSensor

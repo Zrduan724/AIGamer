@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from domains.game.controller.tactical_controller import TacticalController
-from domains.game.controller.tactical_policy import JevTacticalPolicy, TacticalTaskSpec
+from domains.game.controller.tactical_policy import JevVisualSensor, TacticalTaskSpec
 from domains.game.domain import create_live_autonomous_game_domain
 from domains.game.env.scrcpy_client import ScrcpyFrame
 from domains.game.memory.topology_memory import SemanticTopologyMemory
@@ -161,7 +159,7 @@ def test_tactical_controller_accepts_custom_profile_hints(tmp_path: Path) -> Non
     )
     ctrl = TacticalController(
         scrcpy_client=_NullScrcpy(),  # type: ignore[arg-type]
-        policy=JevTacticalPolicy(_NullJev()),  # type: ignore[arg-type]
+        policy=JevVisualSensor(_NullJev()),  # type: ignore[arg-type]
         task=task,
     )
     assert ctrl.task.popup_close_hint == "the OK button"

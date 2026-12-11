@@ -124,6 +124,7 @@ async def run_live_autonomous(
             profile=active_profile,
             sash_manager=sash_mgr,
             topology_memory=topo_mem,
+            map_root_dir=ROOT / "runs" / "maps",
             include_atomic_fallbacks=True,
         )
 

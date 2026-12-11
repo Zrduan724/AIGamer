@@ -111,10 +111,15 @@ async def run_agent(
                 tracer.emit("model.completed", parent_span_id=root_span.id, **model_payload)
 
                 if not response.tool_calls:
-                    ws = session.state.get("sash_working_state") or {}
-                    plan_items = ws.get("plan") if isinstance(ws, dict) else None
+                    ws = session.state.get("sash_working_state")
+                    plan_items = (
+                        ws.get("plan")
+                        if isinstance(ws, dict)
+                        else getattr(ws, "plan", None)
+                    )
                     has_unfinished_plan = isinstance(plan_items, list) and any(
-                        isinstance(s, dict) and s.get("status") in ("pending", "in_progress")
+                        (s.get("status") if isinstance(s, dict) else getattr(s, "status", None))
+                        in ("pending", "in_progress")
                         for s in plan_items
                     )
                     min_wall_s = float(session.state.get("min_run_seconds", 0.0) or 0.0)

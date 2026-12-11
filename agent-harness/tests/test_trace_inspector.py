@@ -201,3 +201,77 @@ def test_extract_and_render_trajectory_with_dx_dy_and_angle_fallback(tmp_path: P
     assert "target_x_norm" in html_text
     assert "Initial clinic view" in html_text
     assert "Collect coins" in html_text
+
+
+def test_trace_inspector_external_assets_mode_links_relative_blobs(tmp_path: Path) -> None:
+    blobs = tmp_path / "blobs"
+    blobs.mkdir()
+    img_path = blobs / "frame1.jpg"
+    img_path.write_bytes(b"\xff\xd8\xff\xe0fakejpg")
+
+    trace = {
+        "session_id": "sess_ext_test",
+        "task": "External asset link test",
+        "status": "completed",
+        "steps": 1,
+        "budget": {"elapsed_seconds": 1.0},
+        "events": [
+            {
+                "trace_id": "tr_ext",
+                "span_id": "sp_m1",
+                "parent_span_id": None,
+                "ts": 1000,
+                "type": "model.completed",
+                "payload": {
+                    "step": 1,
+                    "model": "test-model",
+                    "duration_ms": 100,
+                    "input_tokens": 10,
+                    "output_tokens": 5,
+                    "tool_call_details": [
+                        {"id": "tc_1", "name": "tap_ui", "arguments": {"x_norm": 0.5, "y_norm": 0.5}}
+                    ],
+                },
+            },
+            {
+                "trace_id": "tr_ext",
+                "span_id": "sp_t1",
+                "parent_span_id": None,
+                "ts": 1100,
+                "type": "tool.completed",
+                "payload": {"tool": "tap_ui", "tool_call_id": "tc_1", "status": "success", "duration_ms": 50},
+            },
+        ],
+    }
+    import sqlite3
+
+    db_path = tmp_path / "memory.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE sessions (session_id TEXT PRIMARY KEY, domain TEXT, task TEXT, status TEXT, step INTEGER, payload_json TEXT, created_ms INTEGER, updated_ms INTEGER)"
+    )
+    sess_payload = {
+        "events": [
+            {
+                "kind": "tool_result",
+                "ts": 1100,
+                "message": {
+                    "tool_call_id": "tc_1",
+                    "parts": [{"type": "text", "text": "Tapped"}, {"type": "image_ref", "image_ref": "blobs/frame1.jpg"}],
+                },
+            }
+        ]
+    }
+    conn.execute(
+        "INSERT INTO sessions VALUES (?, 'game_live', 't', 'completed', 1, ?, 1, 1)",
+        ("sess_ext_test", json.dumps(sess_payload)),
+    )
+    conn.commit()
+    conn.close()
+
+    src = tmp_path / "sess_ext_test_trace.json"
+    src.write_text(json.dumps(trace), encoding="utf-8")
+    out = render_trace_inspector_html(src, db_path=db_path, external_assets=True)
+    html_text = out.read_text(encoding="utf-8")
+    assert '"after_img_uri": "blobs/frame1.jpg"' in html_text
+    assert "data:image/jpeg;base64," not in html_text

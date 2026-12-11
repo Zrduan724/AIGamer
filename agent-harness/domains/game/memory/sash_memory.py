@@ -89,8 +89,6 @@ class WorkingState(BaseModel):
     milestones: list[VisualMilestone] = Field(default_factory=list)
     recent_action_signatures: list[str] = Field(default_factory=list)
     recent_frame_sigs: list[list[int]] = Field(default_factory=list)
-    # Keep legacy field for checkpoint backwards compatibility
-    recent_frame_hashes: list[str] = Field(default_factory=list)
     consecutive_no_change: int = 0
     guardrail_warning: str = ""
     notes: list[str] = Field(default_factory=list)
@@ -393,7 +391,6 @@ class SashContextTransform:
         #    Keep the initial user task message (body[0]) plus events from active_segment_start_event_idx onward,
         #    ensuring we never start with an orphaned `tool` result (advance past leading tool messages).
         if ws.active_segment_start_event_idx > 0 and session.events:
-            # Map raw session.events indices to `body` (skipping initial user message if duplicated)
             seg_events = [
                 e for e in session.events if e.index >= ws.active_segment_start_event_idx
             ]
@@ -401,7 +398,12 @@ class SashContextTransform:
                 seg_events.pop(0)
             if seg_events:
                 head_user = [body[0]] if (body and body[0].role == "user") else []
-                body = head_user + [e.message.model_copy(deep=True) for e in seg_events]
+                sliced = [e.message.model_copy(deep=True) for e in seg_events]
+                # Avoid duplicating body[0] if active_segment_start_event_idx still includes event 0
+                if head_user and seg_events[0].index == 0:
+                    body = sliced
+                else:
+                    body = head_user + sliced
 
         # 2b. Backfill semantic S2 observation onto any milestone whose screenshot S2 has since read
         #     and summarized in a subsequent assistant turn (runs once per milestone, then freezes).

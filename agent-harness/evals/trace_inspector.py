@@ -27,6 +27,7 @@ import base64
 import html
 import json
 import math
+import os
 import re
 import sqlite3
 from dataclasses import dataclass, field
@@ -500,7 +501,13 @@ def _build_trajectory_summary(trace_data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _encode_blob_data_uri(ref: str | None, run_dir: Path) -> str | None:
+def _resolve_blob_uri(
+    ref: str | None,
+    run_dir: Path,
+    *,
+    external_assets: bool = False,
+    out_dir: Path | None = None,
+) -> str | None:
     if not ref:
         return None
     p = Path(ref)
@@ -510,6 +517,12 @@ def _encode_blob_data_uri(ref: str | None, run_dir: Path) -> str | None:
     ]
     for cand in candidates:
         if cand.exists() and cand.is_file():
+            if external_assets:
+                base = (out_dir or run_dir).resolve()
+                try:
+                    return cand.resolve().relative_to(base).as_posix()
+                except ValueError:
+                    return os.path.relpath(cand.resolve(), base).replace("\\", "/")
             raw = cand.read_bytes()
             ext = cand.suffix.lower().lstrip(".")
             mime = "image/png" if ext == "png" else "image/jpeg"
@@ -589,6 +602,9 @@ def _build_steps_model(
     trace_data: dict[str, Any],
     run_dir: Path,
     db_path: Path,
+    *,
+    external_assets: bool = False,
+    out_dir: Path | None = None,
 ) -> dict[str, Any]:
     session_id = str(trace_data.get("session_id") or "unknown")
     events: list[dict[str, Any]] = trace_data.get("events") or []
@@ -757,7 +773,16 @@ def _build_steps_model(
                             "decision": dec_data,
                             "jev": jev_data,
                             "legacy_parsed": _parse_legacy_jev_reason(s_reason) if not jev_data else {},
-                            "frame_uri": _encode_blob_data_uri(frame_ref, run_dir) if frame_ref else None,
+                            "frame_uri": (
+                                _resolve_blob_uri(
+                                    frame_ref,
+                                    run_dir,
+                                    external_assets=external_assets,
+                                    out_dir=out_dir,
+                                )
+                                if frame_ref
+                                else None
+                            ),
                             "waypoint_summary": linked_wp,
                         }
                     )
@@ -769,8 +794,11 @@ def _build_steps_model(
                     "steps_count": tac_comp_p.get("steps") or len(s1_steps),
                     "duration_ms": tac_comp_p.get("duration_ms"),
                     "jev_contract_input": {
+                        "skill": tc_args.get("skill"),
                         "objective": tc_args.get("objective"),
                         "target_description": tc_args.get("target_description"),
+                        "completion_checks": tc_args.get("completion_checks"),
+                        "completion_mode": tc_args.get("completion_mode"),
                         "completion_criteria": tc_args.get("completion_criteria"),
                         "mode": tc_args.get("mode"),
                         "hint": tc_args.get("hint"),
@@ -793,6 +821,16 @@ def _build_steps_model(
                     "status": tool_status,
                     "duration_ms": comp_p.get("duration_ms"),
                     "result_text": res_text,
+                    "image_refs": res_imgs,
+                    "image_items": [
+                        {
+                            "ref": r,
+                            "uri": _resolve_blob_uri(
+                                r, run_dir, external_assets=external_assets, out_dir=out_dir
+                            ),
+                        }
+                        for r in res_imgs
+                    ],
                     "tactical": tactical_block,
                 }
             )
@@ -808,7 +846,12 @@ def _build_steps_model(
             ms_out = []
             for ms in ctx_snap.get("milestones") or []:
                 ms_item = dict(ms)
-                ms_item["img_uri"] = _encode_blob_data_uri(ms.get("screenshot_ref"), run_dir)
+                ms_item["img_uri"] = _resolve_blob_uri(
+                    ms.get("screenshot_ref"),
+                    run_dir,
+                    external_assets=external_assets,
+                    out_dir=out_dir,
+                )
                 ms_out.append(ms_item)
             ctx_snap = {**ctx_snap, "milestones": ms_out}
 
@@ -824,9 +867,13 @@ def _build_steps_model(
                 "thinking": p.get("thinking") or "",
                 "text": p.get("text") or p.get("text_preview") or "",
                 "before_img_ref": before_img_ref,
-                "before_img_uri": _encode_blob_data_uri(before_img_ref, run_dir),
+                "before_img_uri": _resolve_blob_uri(
+                    before_img_ref, run_dir, external_assets=external_assets, out_dir=out_dir
+                ),
                 "after_img_ref": after_img_ref,
-                "after_img_uri": _encode_blob_data_uri(after_img_ref, run_dir),
+                "after_img_uri": _resolve_blob_uri(
+                    after_img_ref, run_dir, external_assets=external_assets, out_dir=out_dir
+                ),
                 "context_snapshot": ctx_snap,
                 "calls": calls_out,
                 "is_problem": is_problem,
@@ -881,6 +928,21 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
     grid-template-columns: 330px 1fr;
     height: 100vh;
     overflow: hidden;
+  }
+  @media (max-width: 900px) {
+    .app {
+      grid-template-columns: 1fr;
+      height: auto;
+      overflow: visible;
+    }
+    .sidebar {
+      border-right: none;
+      border-bottom: 1px solid var(--border);
+      max-height: 45vh;
+    }
+    .main {
+      padding: 14px;
+    }
   }
   .sidebar {
     background: var(--panel);
@@ -1405,8 +1467,8 @@ function buildSvgOverlay(overlays) {
       const h = ((o.box.bottom - o.box.top) * 100).toFixed(2);
       const col = o.color || "#3fb950";
       return `
-        <rect x="${x}%" y="${y}%" width="${w}%" height="${h}%" fill="none" stroke="${col}" stroke-width="2.5" stroke-dasharray="${o.dashed ? "5,3" : "none"}" />
-        <text x="${x}%" y="${Math.max(3, o.box.top * 100 - 1)}%" fill="${col}" font-size="11" font-weight="700" stroke="#000" stroke-width="2.5" paint-order="stroke">${esc(o.label || "")}</text>
+        <rect x="${x}%" y="${y}%" width="${w}%" height="${h}%" fill="none" stroke="${col}" stroke-width="1.2" vector-effect="non-scaling-stroke" stroke-dasharray="${o.dashed ? "4,2" : "none"}" />
+        <text x="${x}%" y="${Math.max(3, o.box.top * 100 - 1)}%" fill="${col}" font-size="3.2" font-weight="700" stroke="#000" stroke-width="0.9" paint-order="stroke">${esc(o.label || "")}</text>
       `;
     }
     if (o.type === "point" && o.xy) {
@@ -1414,18 +1476,18 @@ function buildSvgOverlay(overlays) {
       const cy = (o.xy[1] * 100).toFixed(2);
       const col = o.color || "#ff6b6b";
       return `
-        <circle cx="${cx}%" cy="${cy}%" r="8" fill="${col}" fill-opacity="0.32" stroke="${col}" stroke-width="2.5" />
-        <circle cx="${cx}%" cy="${cy}%" r="2.2" fill="#fff" />
-        <text x="${Math.min(72, o.xy[0] * 100 + 2)}%" y="${Math.max(5, o.xy[1] * 100 - 1.5)}%" fill="${col}" font-size="11" font-weight="700" stroke="#000" stroke-width="2.5" paint-order="stroke">${esc(o.label || "")}</text>
+        <circle cx="${cx}%" cy="${cy}%" r="2.6" fill="${col}" fill-opacity="0.32" stroke="${col}" stroke-width="0.9" />
+        <circle cx="${cx}%" cy="${cy}%" r="0.8" fill="#fff" />
+        <text x="${Math.min(72, o.xy[0] * 100 + 2)}%" y="${Math.max(5, o.xy[1] * 100 - 1.5)}%" fill="${col}" font-size="3.2" font-weight="700" stroke="#000" stroke-width="0.9" paint-order="stroke">${esc(o.label || "")}</text>
       `;
     }
     if (o.type === "polyline" && o.points && o.points.length) {
       const pts = o.points.map(p => `${(p[0] * 100).toFixed(1)},${(p[1] * 100).toFixed(1)}`).join(" ");
       const dots = o.points.map((p, i) => `
-        <circle cx="${(p[0]*100).toFixed(2)}%" cy="${(p[1]*100).toFixed(2)}%" r="5" fill="#58a6ff" stroke="#fff" stroke-width="1.5" />
-        <text x="${(p[0]*100 + 1.5).toFixed(2)}%" y="${(p[1]*100 - 1).toFixed(2)}%" fill="#8cc2ff" font-size="10" font-weight="700" stroke="#000" stroke-width="2" paint-order="stroke">WP${i+1}</text>
+        <circle cx="${(p[0]*100).toFixed(2)}%" cy="${(p[1]*100).toFixed(2)}%" r="1.8" fill="#58a6ff" stroke="#fff" stroke-width="0.5" />
+        <text x="${(p[0]*100 + 1.5).toFixed(2)}%" y="${(p[1]*100 - 1).toFixed(2)}%" fill="#8cc2ff" font-size="3.0" font-weight="700" stroke="#000" stroke-width="0.8" paint-order="stroke">WP${i+1}</text>
       `).join("");
-      return `<polyline points="${pts}" fill="none" stroke="#58a6ff" stroke-width="2" stroke-dasharray="4,3" />${dots}`;
+      return `<polyline points="${pts}" fill="none" stroke="#58a6ff" stroke-width="0.9" stroke-dasharray="2,1.5" />${dots}`;
     }
     return "";
   }).join("");
@@ -1479,10 +1541,11 @@ function renderProbBar(label, val, color) {
 function renderTacticalBlock(tac) {
   const ci = tac.jev_contract_input || {};
   const contractRows = [
-    ["mode", ci.mode],
+    ["skill / mode", `${ci.skill || "(auto)"} / ${ci.mode || "auto"}`],
     ["objective (目标)", ci.objective],
     ["target_description (视觉靶标)", ci.target_description],
-    ["completion_criteria (完成判据)", ci.completion_criteria],
+    ["completion_checks", (ci.completion_checks && ci.completion_checks.length) ? `${ci.completion_mode || "all"}: ${JSON.stringify(ci.completion_checks)}` : "(未填)"],
+    ["completion_criteria (完成判据)", ci.completion_criteria || "(使用 completion_checks)"],
     ["hint (S2战术提示)", ci.hint || "(空)"],
     ["waypoints / dwell", `${JSON.stringify(ci.waypoints || [])} | dwell=${ci.dwell_seconds ?? 0}s | avatar=${JSON.stringify(ci.avatar_center_norm || "default")}`],
     ["auto_dismiss_popups", String(ci.auto_dismiss_popups)],
@@ -1754,6 +1817,18 @@ function renderMain() {
 
   const callsHtml = step.calls.map(c => {
     const statusCls = (c.status === "ok" || c.status === "success") ? "green" : "red";
+    const extraImgs = (c.image_items || []).filter(it => it.uri && it.ref !== step.after_img_ref);
+    const extraGallery = extraImgs.length ? `
+      <h3>工具附加视觉图（瞬态预览 / SLAM 鸟瞰图 / OccupancyGrid）</h3>
+      <div class="ms-strip" style="margin-bottom:8px;">
+        ${extraImgs.map((it, idx) => `
+          <div class="ms-card" style="width:190px;">
+            <img src="${it.uri}" style="height:260px;" alt="aux-${idx}" />
+            <div class="ms-cap"><div class="ms-stage">图像 #${idx + 1}</div><code>${esc(it.ref)}</code></div>
+          </div>
+        `).join("")}
+      </div>
+    ` : "";
     return `
       <div class="card">
         <h2>
@@ -1766,6 +1841,7 @@ function renderMain() {
         <h3>System Two 下发参数</h3>
         <pre>${esc(JSON.stringify(c.arguments, null, 2))}</pre>
         ${c.result_text ? `<h3>工具返回给 System Two 的文本结果</h3><pre>${esc(c.result_text)}</pre>` : ""}
+        ${extraGallery}
         ${c.tactical ? renderTacticalBlock(c.tactical) : ""}
       </div>
     `;
@@ -1900,8 +1976,9 @@ def render_trace_inspector_html(
     output_html: Path | None = None,
     *,
     db_path: Path | None = None,
+    external_assets: bool = False,
 ) -> Path:
-    """Render an interactive single-file HTML trace inspector for a real autonomous agent trace."""
+    """Render an interactive HTML trace inspector for a real autonomous agent trace."""
     trace_json_path = Path(trace_json_path)
     run_dir = trace_json_path.parent
     if db_path is not None:
@@ -1910,18 +1987,25 @@ def render_trace_inspector_html(
         db_file = run_dir / "memory.db"
     else:
         db_file = run_dir.parent / "memory.db"
-    trace_data = json.loads(trace_json_path.read_text(encoding="utf-8"))
-    model = _build_steps_model(trace_data, run_dir=run_dir, db_path=db_file)
-
     out_path = (
         Path(output_html)
         if output_html is not None
         else trace_json_path.with_name(trace_json_path.stem.replace("_trace", "") + "_inspector.html")
     )
+    trace_data = json.loads(trace_json_path.read_text(encoding="utf-8"))
+    model = _build_steps_model(
+        trace_data,
+        run_dir=run_dir,
+        db_path=db_file,
+        external_assets=external_assets,
+        out_dir=out_path.parent,
+    )
+
     safe_json = json.dumps(model, ensure_ascii=False).replace("</", "<\\/")
     page = _HTML_TEMPLATE.replace("__SESSION_ID__", html.escape(model["session_id"])).replace(
         "__TRACE_JSON__", safe_json
     )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(page, encoding="utf-8")
     return out_path
 
@@ -1932,18 +2016,28 @@ def main() -> None:
     parser.add_argument("--all", action="store_true", help="Render all *_trace.json in directory")
     parser.add_argument("--output", default=None, help="Optional output HTML path")
     parser.add_argument("--db", default=None, help="Optional path to memory.db")
+    parser.add_argument(
+        "--external-assets",
+        action="store_true",
+        help="Link local blobs/*.jpg via relative URLs instead of base64 embedding (much smaller HTML).",
+    )
     args = parser.parse_args()
 
     target = Path(args.target)
     if args.all and target.is_dir():
         for p in sorted(target.rglob("*_trace.json")):
-            out = render_trace_inspector_html(p, db_path=Path(args.db) if args.db else None)
+            out = render_trace_inspector_html(
+                p,
+                db_path=Path(args.db) if args.db else None,
+                external_assets=args.external_assets,
+            )
             print(f"[OK] {out}")
     else:
         out = render_trace_inspector_html(
             target,
             output_html=Path(args.output) if args.output else None,
             db_path=Path(args.db) if args.db else None,
+            external_assets=args.external_assets,
         )
         print(f"[OK] {out}")
 
