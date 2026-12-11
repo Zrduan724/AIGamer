@@ -12,6 +12,7 @@ build/
 dist/
 
 # Local runtime artifacts & SQLite databases
+docs/
 agent-harness/runs/
 agent-harness/evals/offline_frames/generated/
 *.db
