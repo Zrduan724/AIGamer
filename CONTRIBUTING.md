@@ -32,7 +32,7 @@
 | `perf` | 延迟、帧率、耗时或 Token 优化 | `perf/s2-http-keepalive` |
 | `eval` | 探针测试集与 Trace 可视化增强 | `eval/decision-probes`、`eval/inspector-slam-panel` |
 | `docs` | 文档、README 与开发日志 | `docs/branch-workflow` |
-| `chore` | 依赖、`pyproject.toml`、脚本或 Git 钩子 | `chore/branch-conventions` |
+| `chore` | 依赖、`pyproject.toml`、脚本或配置杂项 | `chore/pyproject-deps` |
 
 ### 推荐作用域（`<scope>`）
 
@@ -49,20 +49,7 @@
 
 ---
 
-## 三、本地校验与标准流程
-
-仓库内置 `.githooks/pre-commit`（已在当前仓库启用为本地 `core.hooksPath`）：
-- 提交时自动校验当前分支名是否符合 `main`、`test` 或 `<type>/<kebab-case>`；
-- 自动拦截 `.env`、`runs/`、`docs/` 等敏感或本地产物路径；
-- 同时隔离全局公司 Git hook，防止往本仓库误加公司协作者 trailer。
-
-新克隆仓库启用本地 hook：
-
-```powershell
-git config --local core.hooksPath .githooks
-```
-
-日常开发与集成测试命令：
+## 三、标准开发流程
 
 ```powershell
 # 1. 从 main 拉出工作分支
