@@ -124,6 +124,10 @@ python main.py view-trace runs/autonomous_s2/<run_dir>/<session_id>_trace.json -
 
 ---
 
+## 分支与开发规范
+
+仓库采用 **`main`（稳定主干）+ `test`（集成测试分支）+ `<type>/<scope>-<summary>`（特性/实验分支）** 工作流，详见 [`CONTRIBUTING.md`](./CONTRIBUTING.md)。
+
 ## 开发日志
 
 完整的问题诊断、实验迭代与实机指标记录见 [`agent-harness/DEVLOG.md`](./agent-harness/DEVLOG.md)。
